@@ -368,6 +368,56 @@ public sealed class AsyncTransactionTests : IDisposable
         Assert.Same(pending, GetParser(connection).PendingTransaction);
     }
 
+    /// <summary>
+    /// Ensures a COMMIT does not report success when the connection breaks before its answer is
+    /// read. The parser skips the answer then, so nobody knows whether the server committed. With
+    /// MARS, a fatal error of another session breaks the connection like this.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_ConnectionBreaksBeforeAnswer_Throws()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        Task commit = transaction.CommitAsync();
+        GetParser(connection).State = TdsParserState.Broken;
+        _answer.Set();
+        Exception? exception = await Record.ExceptionAsync(() => commit.WaitAsync(s_timeout));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+    }
+
+    /// <summary>
+    /// Ensures a transaction is rolled back when its BEGIN timed out and the server still began it.
+    /// The late answer has to find the pending transaction, or the connection takes it for one that
+    /// T-SQL started, and leaves it open.
+    /// </summary>
+    [Fact]
+    public async Task BeginTransactionAsync_AnswerAfterTimeout_RollsBackWhenConnectionCloses()
+    {
+        // Arrange
+        SqlConnection connection = await OpenAsync(connectTimeout: 1);
+        _answer.Reset();
+
+        // Act
+        Task<DbTransaction> begin = connection.BeginTransactionAsync().AsTask();
+        // Later than the timeout, and before the client gives up waiting for the server
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        _answer.Set();
+        Exception? exception = await Record.ExceptionAsync(() => begin.WaitAsync(s_timeout));
+        connection.Close();
+
+        // Assert
+        Assert.Equal(-2, Assert.IsType<SqlException>(exception).Number);
+        Assert.Equal(
+            [TDSTransactionManagerRequestType.Begin, TDSTransactionManagerRequestType.Rollback],
+            _requests);
+    }
+
     /// <summary>Acts like a BEGIN that was sent and not answered yet.</summary>
     /// <param name="connection">The open connection.</param>
     /// <returns>The pending transaction.</returns>

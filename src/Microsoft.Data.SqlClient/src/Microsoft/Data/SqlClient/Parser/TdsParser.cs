@@ -10322,6 +10322,12 @@ namespace Microsoft.Data.SqlClient.Parser
 
                 stateObj.CheckThrowSNIException();
                 Run(RunBehavior.UntilDone, null, null, null, stateObj);
+                if (stateObj.HasPendingData)
+                {
+                    // Run returns without reading the answer when the connection is broken, for example
+                    // by another MARS session. Nobody knows then whether the server did the request.
+                    throw ADP.ClosedConnectionError();
+                }
 
                 // If the retained ID is no longer valid (because we are enlisting in a new transaction)
                 // then it should be cleared
@@ -10333,10 +10339,17 @@ namespace Microsoft.Data.SqlClient.Parser
             }
             finally
             {
-                ClearPendingTransaction(transaction);
-                connHandler.DecrementAsyncCount();
-                // Also deals with the attention that a timeout has sent
-                stateObj.CloseSession();
+                try
+                {
+                    // Also deals with the attention that a timeout has sent. A late answer to a begin can
+                    // arrive with it, so the pending transaction and the busy state have to last until then.
+                    stateObj.CloseSession();
+                }
+                finally
+                {
+                    ClearPendingTransaction(transaction);
+                    connHandler.DecrementAsyncCount();
+                }
             }
         }
 

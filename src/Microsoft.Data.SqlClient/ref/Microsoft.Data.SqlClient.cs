@@ -1134,6 +1134,10 @@ public sealed class SqlConnection : System.Data.Common.DbConnection, System.IClo
     public event Microsoft.Data.SqlClient.SqlInfoMessageEventHandler InfoMessage { add { } remove { } }
     /// <include file='../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginDbTransaction/*'/>
     protected override System.Data.Common.DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) { throw null; }
+    #if NET
+    /// <inheritdoc/>
+    protected override System.Threading.Tasks.ValueTask<System.Data.Common.DbTransaction> BeginDbTransactionAsync(System.Data.IsolationLevel isolationLevel, System.Threading.CancellationToken cancellationToken) { throw null; }
+    #endif
     /// <include file='../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginTransaction2/*'/>
     public new Microsoft.Data.SqlClient.SqlTransaction BeginTransaction() { throw null; }
     /// <include file='../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginTransactionIso/*'/>
@@ -2486,6 +2490,19 @@ public sealed class SqlTransaction : System.Data.Common.DbTransaction
     public override void Save(string savePointName) { }
     #else
     public void Save(string savePointName) { }
+    #endif
+
+    #if NET
+    /// <inheritdoc/>
+    public override System.Threading.Tasks.Task CommitAsync(System.Threading.CancellationToken cancellationToken = default) { throw null; }
+    /// <inheritdoc/>
+    public override System.Threading.Tasks.Task RollbackAsync(System.Threading.CancellationToken cancellationToken = default) { throw null; }
+    /// <inheritdoc/>
+    public override System.Threading.Tasks.Task RollbackAsync(string savepointName, System.Threading.CancellationToken cancellationToken = default) { throw null; }
+    /// <inheritdoc/>
+    public override System.Threading.Tasks.Task SaveAsync(string savepointName, System.Threading.CancellationToken cancellationToken = default) { throw null; }
+    /// <inheritdoc/>
+    public override System.Threading.Tasks.ValueTask DisposeAsync() { throw null; }
     #endif
 }
 

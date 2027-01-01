@@ -79,6 +79,11 @@ namespace Microsoft.SqlServer.TDS.EndPoint
         /// </summary>
         /// <param name="message">TDS message received</param>
         /// <returns>TDS message to respond with</returns>
+        TDSMessageCollection OnTransactionManagerRequest(ITDSServerSession session, TDSMessage message);
+
+        /// <summary>
+        /// It is called when attention arrives
+        /// </summary>
         TDSMessageCollection OnAttention(ITDSServerSession session, TDSMessage message);
     }
 }

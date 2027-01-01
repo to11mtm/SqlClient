@@ -1378,6 +1378,43 @@ namespace Microsoft.Data.SqlClient
             }
         }
 
+        #if NET
+        /// <inheritdoc/>
+        protected override async ValueTask<DbTransaction> BeginDbTransactionAsync(
+            IsolationLevel isolationLevel,
+            CancellationToken cancellationToken)
+        {
+            // A request that was sent is not cancelled: the server could have started the transaction
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Task reconnectTask = _currentReconnectionTask;
+            if (reconnectTask is { IsCompleted: false })
+            {
+                // A failure shows when the connection is used
+                await Task.WhenAny(reconnectTask).ConfigureAwait(false);
+            }
+
+            SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
+            try
+            {
+                SqlTransaction transaction;
+                bool isFirstAttempt = true;
+                do
+                {
+                    // do not reconnect twice
+                    transaction = await GetOpenTdsConnection().BeginSqlTransactionAsync(isolationLevel, isFirstAttempt).ConfigureAwait(false);
+                    isFirstAttempt = false;
+                } while (transaction.InternalTransaction.ConnectionHasBeenRestored);
+
+                return transaction;
+            }
+            finally
+            {
+                SqlStatistics.StopTimer(statistics);
+            }
+        }
+        #endif
+
         /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginTransactionIsoTransactionName/*' />
         public SqlTransaction BeginTransaction(IsolationLevel iso, string transactionName)
         {

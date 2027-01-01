@@ -8,6 +8,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Common;
 using Microsoft.Data.SqlClient.Connection;
 using Microsoft.Data.SqlClient.Diagnostics;
@@ -290,6 +291,122 @@ namespace Microsoft.Data.SqlClient
                 }
             }
         }
+
+        #if NET
+        // A request that was sent is never cancelled, because nobody could tell then what became of the transaction.
+
+        /// <inheritdoc/>
+        public override async Task CommitAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZombieCheck();
+
+            // DiagnosticTransactionScope is a ref struct and can not be used across an await
+            SqlInternalTransaction transaction = InternalTransaction;
+            Guid operationId = s_diagnosticListener.WriteTransactionCommitBefore(_isolationLevel, _connection, transaction);
+            try
+            {
+                await ExecuteFromApiAsync(transaction.CommitAsync).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                s_diagnosticListener.WriteTransactionCommitError(operationId, _isolationLevel, _connection, transaction, ex);
+
+                // GitHub Issue #130 - When a timeout exception has occurred on transaction completion request,
+                // this connection may not be in reusable state.
+                // We will abort this connection and make sure it does not go back to the pool.
+                if (ex is SqlException { InnerException: Win32Exception { NativeErrorCode: TdsEnums.SNI_WAIT_TIMEOUT } })
+                {
+                    _connection.Abort(ex);
+                }
+
+                throw;
+            }
+
+            s_diagnosticListener.WriteTransactionCommitAfter(operationId, _isolationLevel, _connection, transaction);
+        }
+
+        /// <inheritdoc/>
+        public override Task RollbackAsync(CancellationToken cancellationToken = default)
+        {
+            if (!IsPartialZombie)
+            {
+                return RollbackAsync(null, static (transaction, _) => transaction.RollbackAsync(), cancellationToken);
+            }
+
+            InternalTransaction = null; // Complete the deferred zombification.
+            return Task.CompletedTask;
+        }
+
+        /// <inheritdoc/>
+        public override Task RollbackAsync(string savepointName, CancellationToken cancellationToken = default) =>
+            RollbackAsync(savepointName, static (transaction, name) => transaction.RollbackAsync(name), cancellationToken);
+
+        private async Task RollbackAsync(
+            string name,
+            Func<SqlInternalTransaction, string, Task> rollback,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZombieCheck();
+
+            SqlInternalTransaction transaction = InternalTransaction;
+            Guid operationId = s_diagnosticListener.WriteTransactionRollbackBefore(_isolationLevel, _connection, transaction, name);
+            try
+            {
+                await ExecuteFromApiAsync(() => rollback(transaction, name)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                s_diagnosticListener.WriteTransactionRollbackError(operationId, _isolationLevel, _connection, transaction, ex, name);
+                throw;
+            }
+
+            s_diagnosticListener.WriteTransactionRollbackAfter(operationId, _isolationLevel, _connection, transaction, name);
+        }
+
+        /// <inheritdoc/>
+        public override async Task SaveAsync(string savepointName, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZombieCheck();
+            SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
+            try
+            {
+                await InternalTransaction.SaveAsync(savepointName).ConfigureAwait(false);
+            }
+            finally
+            {
+                SqlStatistics.StopTimer(statistics);
+            }
+        }
+
+        /// <inheritdoc/>
+        public override async ValueTask DisposeAsync()
+        {
+            if (!IsZombied && !IsPartialZombie)
+            {
+                await InternalTransaction.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
+
+        private async Task ExecuteFromApiAsync(Func<Task> request)
+        {
+            SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
+            _isFromApi = true;
+            try
+            {
+                await request().ConfigureAwait(false);
+            }
+            finally
+            {
+                SqlStatistics.StopTimer(statistics);
+                _isFromApi = false;
+            }
+        }
+        #endif
 
         internal void Zombie()
         {

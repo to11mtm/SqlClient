@@ -1,0 +1,308 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+// See the LICENSE file in the project root for more information.
+
+#if NET
+
+using System;
+using System.Collections.Concurrent;
+using System.Data;
+using System.Data.Common;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.SqlServer.TDS.Error;
+using Microsoft.SqlServer.TDS.Servers;
+using Microsoft.SqlServer.TDS.TransactionManager;
+using Xunit;
+
+namespace Microsoft.Data.SqlClient.UnitTests.SimulatedServerTests;
+
+/// <summary>
+/// Verifies that the asynchronous transaction methods give the calling thread back while the server works, and that
+/// the connection stays in a defined state meanwhile.
+/// </summary>
+[Collection(SimulatedServerTestCollection.Name)]
+public sealed class AsyncTransactionTests : IDisposable
+{
+    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(20);
+
+    private readonly TdsServer _server = new(new TdsServerArguments());
+    private readonly ManualResetEventSlim _answer = new(initialState: true);
+    private readonly ConcurrentQueue<TDSTransactionManagerRequestType> _requests = new();
+    private TDSErrorToken? _error;
+
+    public AsyncTransactionTests()
+    {
+        _server.OnTransactionManagerRequestReceived = request =>
+        {
+            _requests.Enqueue(request.RequestType);
+            // A blocking client never opens the gate, so it has to open by itself for the test to fail and not hang
+            _answer.Wait(TimeSpan.FromSeconds(5));
+            return _error;
+        };
+        _server.Start();
+    }
+
+    public void Dispose()
+    {
+        _answer.Set();
+        _server.Dispose();
+    }
+
+    /// <summary>Ensures BEGIN does not hold the calling thread for the round trip.</summary>
+    [Fact]
+    public async Task BeginTransactionAsync_ServerHasNotAnswered_ReturnsPendingTask()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        _answer.Reset();
+
+        // Act
+        ValueTask<DbTransaction> begin = connection.BeginTransactionAsync(IsolationLevel.Serializable);
+        bool pending = !begin.IsCompleted;
+        _answer.Set();
+        using DbTransaction transaction = await begin.AsTask().WaitAsync(s_timeout);
+
+        // Assert
+        Assert.True(pending);
+        Assert.IsType<SqlTransaction>(transaction);
+        Assert.Equal(IsolationLevel.Serializable, transaction.IsolationLevel);
+        Assert.Same(connection, transaction.Connection);
+    }
+
+    /// <summary>Ensures COMMIT does not hold the calling thread for the round trip and completes the transaction.</summary>
+    [Fact]
+    public async Task CommitAsync_ServerHasNotAnswered_ReturnsPendingTask()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        using DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        Task commit = transaction.CommitAsync();
+        bool pending = !commit.IsCompleted;
+        _answer.Set();
+        await commit.WaitAsync(s_timeout);
+
+        // Assert
+        Assert.True(pending);
+        Assert.Null(transaction.Connection);
+        Assert.Equal([TDSTransactionManagerRequestType.Begin, TDSTransactionManagerRequestType.Commit], _requests);
+    }
+
+    /// <summary>Ensures ROLLBACK does not hold the calling thread for the round trip and completes the transaction.</summary>
+    [Fact]
+    public async Task RollbackAsync_ServerHasNotAnswered_ReturnsPendingTask()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        using DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        Task rollback = transaction.RollbackAsync();
+        bool pending = !rollback.IsCompleted;
+        _answer.Set();
+        await rollback.WaitAsync(s_timeout);
+
+        // Assert
+        Assert.True(pending);
+        Assert.Null(transaction.Connection);
+        Assert.Equal([TDSTransactionManagerRequestType.Begin, TDSTransactionManagerRequestType.Rollback], _requests);
+    }
+
+    /// <summary>Ensures creating a savepoint does not hold the calling thread, and keeps the transaction open.</summary>
+    [Fact]
+    public async Task SaveAsync_ServerHasNotAnswered_ReturnsPendingTask()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        using DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        Task save = transaction.SaveAsync("point");
+        bool pending = !save.IsCompleted;
+        _answer.Set();
+        await save.WaitAsync(s_timeout);
+
+        // Assert
+        Assert.True(pending);
+        Assert.Same(connection, transaction.Connection);
+    }
+
+    /// <summary>Ensures disposing an open transaction rolls it back without holding the calling thread.</summary>
+    [Fact]
+    public async Task DisposeAsync_OpenTransaction_RollsBackWithPendingTask()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        ValueTask dispose = transaction.DisposeAsync();
+        bool pending = !dispose.IsCompleted;
+        _answer.Set();
+        await dispose.AsTask().WaitAsync(s_timeout);
+
+        // Assert
+        Assert.True(pending);
+        Assert.Equal([TDSTransactionManagerRequestType.Begin, TDSTransactionManagerRequestType.Rollback], _requests);
+    }
+
+    /// <summary>Ensures a committed transaction needs no second request when it is disposed.</summary>
+    [Fact]
+    public async Task DisposeAsync_CommittedTransaction_SendsNothing()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        DbTransaction transaction = await connection.BeginTransactionAsync();
+        await transaction.CommitAsync();
+
+        // Act
+        await transaction.DisposeAsync();
+
+        // Assert
+        Assert.Equal([TDSTransactionManagerRequestType.Begin, TDSTransactionManagerRequestType.Commit], _requests);
+    }
+
+    /// <summary>Ensures a token that is already cancelled stops the request before it is sent.</summary>
+    [Fact]
+    public async Task CommitAsync_TokenAlreadyCancelled_SendsNothing()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        using DbTransaction transaction = await connection.BeginTransactionAsync();
+
+        // Act
+        Task commit = transaction.CommitAsync(new CancellationToken(canceled: true));
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => commit);
+        Assert.Equal([TDSTransactionManagerRequestType.Begin], _requests);
+        Assert.Same(connection, transaction.Connection);
+    }
+
+    /// <summary>
+    /// Ensures cancelling does not abandon a COMMIT that was sent, because nobody could tell then whether it was done.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_TokenCancelledAfterSending_StillCommits()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        using DbTransaction transaction = await connection.BeginTransactionAsync();
+        using CancellationTokenSource source = new();
+        _answer.Reset();
+
+        // Act
+        Task commit = transaction.CommitAsync(source.Token);
+        source.Cancel();
+        _answer.Set();
+        await commit.WaitAsync(s_timeout);
+
+        // Assert
+        Assert.Null(transaction.Connection);
+    }
+
+    /// <summary>Ensures an error of the server reaches the caller, and the connection can be used afterwards.</summary>
+    [Fact]
+    public async Task BeginTransactionAsync_ServerError_ThrowsAndKeepsConnectionUsable()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        _error = new TDSErrorToken(50000, 1, 16, "no transaction today");
+
+        // Act
+        SqlException exception = await Assert.ThrowsAsync<SqlException>(
+            () => connection.BeginTransactionAsync().AsTask().WaitAsync(s_timeout));
+        _error = null;
+        using DbTransaction transaction = await connection.BeginTransactionAsync().AsTask().WaitAsync(s_timeout);
+
+        // Assert
+        Assert.Equal(50000, exception.Number);
+        Assert.Equal(ConnectionState.Open, connection.State);
+        Assert.Same(connection, transaction.Connection);
+    }
+
+    /// <summary>Ensures nothing else can use the connection while it waits, as with a pending command.</summary>
+    [Fact]
+    public async Task CommitAsync_Pending_RejectsOtherCommands()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        using SqlTransaction transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        using SqlCommand command = new("SELECT 1", connection, transaction);
+        _answer.Reset();
+
+        // Act
+        Task commit = transaction.CommitAsync();
+        Exception exception = await Record.ExceptionAsync(() => command.ExecuteScalarAsync());
+        _answer.Set();
+        await commit.WaitAsync(s_timeout);
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+    }
+
+    /// <summary>Ensures closing the connection ends a pending COMMIT with an error, and does not leave it waiting.</summary>
+    [Fact]
+    public async Task CommitAsync_ConnectionClosedWhilePending_Fails()
+    {
+        // Arrange
+        SqlConnection connection = await OpenAsync();
+        DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        Task commit = transaction.CommitAsync();
+        connection.Close();
+        Exception exception = await Record.ExceptionAsync(() => commit.WaitAsync(TimeSpan.FromSeconds(4)));
+
+        // Assert
+        Assert.NotNull(exception);
+        Assert.IsNotType<TimeoutException>(exception);
+        Assert.Equal(ConnectionState.Closed, connection.State);
+    }
+
+    /// <summary>
+    /// Ensures a COMMIT that takes longer than the connection timeout fails, and the connection is not used again,
+    /// because its state is unknown.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_ServerTooSlow_ThrowsTimeoutAndClosesConnection()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync(connectTimeout: 1);
+        DbTransaction transaction = await connection.BeginTransactionAsync();
+        _answer.Reset();
+
+        // Act
+        SqlException exception = await Assert.ThrowsAsync<SqlException>(() => transaction.CommitAsync().WaitAsync(s_timeout));
+
+        // Assert
+        Assert.Equal(-2, exception.Number);
+        Assert.Equal(ConnectionState.Closed, connection.State);
+    }
+
+    /// <summary>Opens a connection to the simulated server.</summary>
+    /// <param name="connectTimeout">Timeout in seconds, which also limits transaction requests.</param>
+    /// <returns>The open connection.</returns>
+    private async Task<SqlConnection> OpenAsync(int connectTimeout = 30)
+    {
+        SqlConnection connection = new(
+            new SqlConnectionStringBuilder
+            {
+                DataSource = $"localhost,{_server.EndPoint.Port}",
+                Encrypt = SqlConnectionEncryptOption.Optional,
+                ConnectTimeout = connectTimeout,
+                Pooling = false,
+            }.ConnectionString);
+        await connection.OpenAsync();
+        return connection;
+    }
+}
+
+#endif

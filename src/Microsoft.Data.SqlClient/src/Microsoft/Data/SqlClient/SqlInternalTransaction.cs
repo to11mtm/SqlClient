@@ -6,6 +6,7 @@ using System;
 using System.Data;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Common;
 using Microsoft.Data.SqlClient.Connection;
 using Microsoft.Data.SqlClient.Internal;
@@ -179,6 +180,117 @@ namespace Microsoft.Data.SqlClient
         }
 
         internal void Activate() => _transactionState = TransactionState.Active;
+
+        /// <summary>Asynchronous version of <see cref="Commit"/>.</summary>
+        internal Task CommitAsync() => ExecuteAsync(TransactionRequest.Commit, null);
+
+        /// <summary>Asynchronous version of <see cref="Save"/>.</summary>
+        internal Task SaveAsync(string savePointName) => ExecuteAsync(TransactionRequest.Save, CheckName(savePointName));
+
+        /// <summary>Asynchronous version of <see cref="Rollback(string)"/>.</summary>
+        internal Task RollbackAsync(string transactionName) => ExecuteAsync(TransactionRequest.Rollback, CheckName(transactionName));
+
+        private static string CheckName(string name) =>
+            string.IsNullOrEmpty(name) ? throw SQL.NullEmptyTransactionName() : name;
+
+        private async Task ExecuteAsync(TransactionRequest request, string name)
+        {
+            if (_innerConnection.IsLockedForBulkCopy)
+            {
+                throw SQL.ConnectionLockedForBcpEvent();
+            }
+
+            _innerConnection.ValidateConnectionForExecute(null);
+
+            try
+            {
+                await _innerConnection.ExecuteTransactionAsync(request, name, IsolationLevel.Unspecified, null).ConfigureAwait(false);
+                if (request == TransactionRequest.Commit)
+                {
+                    ZombieParent();
+                }
+            }
+            catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+            {
+                await CheckTransactionLevelAndZombieAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        /// <summary>Asynchronous version of <see cref="Rollback()"/>.</summary>
+        internal async Task RollbackAsync()
+        {
+            SqlConnectionInternal innerConnection = _innerConnection;
+            if (innerConnection == null || (_disposing && IsBrokenOrClosed(innerConnection)))
+            {
+                return;
+            }
+
+            if (innerConnection.IsLockedForBulkCopy)
+            {
+                throw SQL.ConnectionLockedForBcpEvent();
+            }
+
+            try
+            {
+                innerConnection.ValidateConnectionForExecute(null);
+            }
+            catch (Exception e) when (_disposing && ADP.IsCatchableExceptionType(e) && IsBrokenOrClosed(innerConnection))
+            {
+                return;
+            }
+
+            try
+            {
+                await innerConnection.ExecuteTransactionAsync(TransactionRequest.IfRollback, null, IsolationLevel.Unspecified, null).ConfigureAwait(false);
+                Zombie();
+            }
+            catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+            {
+                await CheckTransactionLevelAndZombieAsync().ConfigureAwait(false);
+                if (!_disposing)
+                {
+                    throw;
+                }
+            }
+        }
+
+        /// <summary>Asynchronous version of <see cref="Dispose()"/>.</summary>
+        internal async Task DisposeAsync()
+        {
+            if (_innerConnection != null)
+            {
+                _disposing = true;
+                await RollbackAsync().ConfigureAwait(false);
+            }
+
+            GC.SuppressFinalize(this);
+        }
+
+        private async Task CheckTransactionLevelAndZombieAsync()
+        {
+            try
+            {
+                if (!IsZombied && await GetServerTransactionLevelAsync().ConfigureAwait(false) == 0)
+                {
+                    Zombie();
+                }
+            }
+            catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+            {
+                Zombie(); // If exception caught when trying to check level, zombie.
+            }
+        }
+
+        private async Task<int> GetServerTransactionLevelAsync()
+        {
+            using SqlCommand command = new("set @out = @@trancount", (SqlConnection)_innerConnection.Owner);
+            command.Transaction = Parent;
+            SqlParameter parameter = new("@out", SqlDbType.Int) { Direction = ParameterDirection.Output };
+            command.Parameters.Add(parameter);
+            await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+            return (int)parameter.Value;
+        }
 
         private void CheckTransactionLevelAndZombie()
         {

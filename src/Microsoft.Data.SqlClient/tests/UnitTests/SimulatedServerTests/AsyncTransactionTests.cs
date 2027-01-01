@@ -418,6 +418,26 @@ public sealed class AsyncTransactionTests : IDisposable
             _requests);
     }
 
+    /// <summary>
+    /// Ensures COMMIT fails with a clear error when another thread closes the connection after the
+    /// transaction was found usable, and before the internal transaction is asked to commit.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_ConnectionClosedBeforeInternalCommit_ThrowsInvalidOperation()
+    {
+        // Arrange
+        SqlConnection connection = await OpenAsync();
+        SqlTransaction transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        SqlInternalTransaction internalTransaction = transaction.InternalTransaction;
+        connection.Close();
+
+        // Act
+        Exception? exception = await Record.ExceptionAsync(internalTransaction.CommitAsync);
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+    }
+
     /// <summary>Acts like a BEGIN that was sent and not answered yet.</summary>
     /// <param name="connection">The open connection.</param>
     /// <returns>The pending transaction.</returns>

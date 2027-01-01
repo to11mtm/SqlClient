@@ -1406,7 +1406,8 @@ namespace Microsoft.Data.SqlClient
                         .BeginSqlTransactionAsync(isolationLevel, isFirstAttempt)
                         .ConfigureAwait(false);
                     isFirstAttempt = false;
-                } while (transaction.InternalTransaction.ConnectionHasBeenRestored);
+                    // The internal transaction is null if another thread has closed the connection
+                } while (transaction.InternalTransaction?.ConnectionHasBeenRestored == true);
 
                 return transaction;
             }

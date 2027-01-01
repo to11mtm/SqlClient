@@ -197,16 +197,20 @@ namespace Microsoft.Data.SqlClient
 
         private async Task ExecuteAsync(TransactionRequest request, string name)
         {
-            if (_innerConnection.IsLockedForBulkCopy)
+            // Another thread can close the connection at any time, which clears the field. Read it
+            // once.
+            SqlConnectionInternal innerConnection =
+                _innerConnection ?? throw ADP.ClosedConnectionError();
+            if (innerConnection.IsLockedForBulkCopy)
             {
                 throw SQL.ConnectionLockedForBcpEvent();
             }
 
-            _innerConnection.ValidateConnectionForExecute(null);
+            innerConnection.ValidateConnectionForExecute(null);
 
             try
             {
-                await _innerConnection
+                await innerConnection
                     .ExecuteTransactionAsync(request, name, IsolationLevel.Unspecified, null)
                     .ConfigureAwait(false);
                 if (request == TransactionRequest.Commit)
@@ -280,9 +284,17 @@ namespace Microsoft.Data.SqlClient
 
         private async Task CheckTransactionLevelAndZombieAsync()
         {
+            SqlConnectionInternal innerConnection = _innerConnection;
+            if (innerConnection == null)
+            {
+                return;
+            }
+
             try
             {
-                if (!IsZombied && await GetServerTransactionLevelAsync().ConfigureAwait(false) == 0)
+                SqlConnection connection = innerConnection.Connection;
+                if (connection == null ||
+                    await GetServerTransactionLevelAsync(connection).ConfigureAwait(false) == 0)
                 {
                     Zombie();
                 }
@@ -293,12 +305,9 @@ namespace Microsoft.Data.SqlClient
             }
         }
 
-        private async Task<int> GetServerTransactionLevelAsync()
+        private async Task<int> GetServerTransactionLevelAsync(SqlConnection connection)
         {
-            using SqlCommand command = new(
-                "set @out = @@trancount",
-                (SqlConnection)_innerConnection.Owner,
-                Parent);
+            using SqlCommand command = new("set @out = @@trancount", connection, Parent);
             SqlParameter parameter = new("@out", SqlDbType.Int);
             parameter.Direction = ParameterDirection.Output;
             command.Parameters.Add(parameter);

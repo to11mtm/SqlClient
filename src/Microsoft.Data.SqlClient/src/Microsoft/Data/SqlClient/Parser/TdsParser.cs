@@ -10279,6 +10279,12 @@ namespace Microsoft.Data.SqlClient.Parser
                     // thread.
                     connHandler.CheckEnlistedTransactionBinding();
 
+                    // Closing the connection has to end the wait. Another thread can close it as
+                    // soon as the lock is free, so this has to be done before.
+                    connHandler.AddWeakReference(
+                        stateObj,
+                        SqlReferenceCollection.TransactionRequestTag);
+
                     WriteTransactionManagerRequest(
                         buffer: null,
                         request,
@@ -10306,9 +10312,6 @@ namespace Microsoft.Data.SqlClient.Parser
 
                 stateObj.SniContext = SniContext.Snix_Read;
 
-                // Closing the connection has to end the wait
-                SqlConnection connection = connHandler.Connection;
-                connection.AddWeakReference(stateObj, SqlReferenceCollection.TransactionRequestTag);
                 try
                 {
                     stateObj.ReadSni(completion);
@@ -10316,7 +10319,6 @@ namespace Microsoft.Data.SqlClient.Parser
                 }
                 finally
                 {
-                    connection.RemoveWeakReference(stateObj);
                     stateObj._networkPacketTaskSource = null;
                 }
 
@@ -10339,6 +10341,7 @@ namespace Microsoft.Data.SqlClient.Parser
             }
             finally
             {
+                connHandler.RemoveWeakReference(stateObj);
                 try
                 {
                     // Also deals with the attention that a timeout has sent. A late answer to a begin can

@@ -980,9 +980,19 @@ namespace Microsoft.Data.SqlClient.Connection
         {
             ValidateConnectionForExecute(null);
 
-            if (HasLocalTransactionFromAPI)
+            // Another thread can close the connection at any time, which clears these. Read them
+            // once.
+            TdsParser parser = _parser;
+            SqlConnection connection = Connection;
+            if (parser == null || connection == null)
             {
-                throw ADP.ParallelTransactionsNotSupported(Connection);
+                throw ADP.ClosedConnectionError();
+            }
+
+            SqlInternalTransaction currentTransaction = parser.CurrentTransaction;
+            if (currentTransaction?.HasParentTransaction == true)
+            {
+                throw ADP.ParallelTransactionsNotSupported(connection);
             }
 
             if (iso == IsolationLevel.Unspecified)
@@ -991,14 +1001,19 @@ namespace Microsoft.Data.SqlClient.Connection
                 iso = IsolationLevel.ReadCommitted;
             }
 
-            SqlTransaction transaction = new(this, Connection, iso, AvailableInternalTransaction);
-            transaction.InternalTransaction.RestoreBrokenConnection = shouldReconnect;
+            SqlTransaction transaction = new(
+                this,
+                connection,
+                iso,
+                parser._fResetConnection ? null : currentTransaction);
+            SqlInternalTransaction internalTransaction = transaction.InternalTransaction;
+            internalTransaction.RestoreBrokenConnection = shouldReconnect;
             await ExecuteTransactionAsync(
                 TransactionRequest.Begin,
                 null,
                 iso,
-                transaction.InternalTransaction).ConfigureAwait(false);
-            transaction.InternalTransaction.RestoreBrokenConnection = false;
+                internalTransaction).ConfigureAwait(false);
+            internalTransaction.RestoreBrokenConnection = false;
             return transaction;
         }
 
@@ -1187,7 +1202,9 @@ namespace Microsoft.Data.SqlClient.Connection
                                       TransactionRequest.Rollback or
                                       TransactionRequest.IfRollback)
             {
-                if (!Parser.MARSOn && Parser._physicalStateObj.BcpLock)
+                // Another thread can close the connection at any time, which clears the parser
+                TdsParser parser = Parser ?? throw ADP.ClosedConnectionError();
+                if (!parser.MARSOn && parser._physicalStateObj.BcpLock)
                 {
                     throw SQL.ConnectionLockedForBcpEvent();
                 }
@@ -3027,7 +3044,9 @@ namespace Microsoft.Data.SqlClient.Connection
                 }
             }
 
-            await _parser.TdsExecuteTransactionManagerRequestAsync(
+            // Another thread can close the connection at any time, which clears the parser
+            TdsParser parser = _parser ?? throw ADP.ClosedConnectionError();
+            await parser.TdsExecuteTransactionManagerRequestAsync(
                 requestType,
                 name ?? string.Empty,
                 isoLevel,

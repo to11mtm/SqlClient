@@ -10095,7 +10095,7 @@ namespace Microsoft.Data.SqlClient.Parser
             {
                 // SQLHotfix 50000518
                 // make sure we don't leave temporary fields set when leaving this function
-                _pendingTransaction = null;
+                ClearPendingTransaction(transaction);
 
                 _asyncWrite = hadAsyncWrites;
 
@@ -10106,6 +10106,13 @@ namespace Microsoft.Data.SqlClient.Parser
                 }
             }
         }
+
+        /// <summary>
+        /// Clears the pending transaction if it belongs to the caller. With MARS, a begin of another
+        /// session can be waiting for its answer, which still needs its pending transaction.
+        /// </summary>
+        private void ClearPendingTransaction(SqlInternalTransaction transaction) =>
+            Interlocked.CompareExchange(ref _pendingTransaction, null, transaction);
 
         /// <summary>
         /// Writes a transaction manager request to the output buffer. The caller holds the parser lock
@@ -10120,6 +10127,16 @@ namespace Microsoft.Data.SqlClient.Parser
             SqlInternalTransaction transaction,
             TdsParserStateObject stateObj)
         {
+            // An asynchronous begin releases the parser lock while it waits for its answer. With MARS,
+            // another begin can arrive meanwhile, before the connection knows about the transaction.
+            // Only here, with the lock held, is it certain that no other begin is in progress.
+            if (request == TdsEnums.TransactionManagerRequestType.Begin &&
+                (_pendingTransaction != null ||
+                 (_currentTransaction != transaction && _currentTransaction?.HasParentTransaction == true)))
+            {
+                throw ADP.ParallelTransactionsNotSupported(_connHandler.Connection);
+            }
+
             stateObj._outputMessageType = TdsEnums.MT_TRANS;       // set message type
             stateObj.SetTimeoutSeconds(timeout);
 
@@ -10316,7 +10333,7 @@ namespace Microsoft.Data.SqlClient.Parser
             }
             finally
             {
-                _pendingTransaction = null;
+                ClearPendingTransaction(transaction);
                 connHandler.DecrementAsyncCount();
                 // Also deals with the attention that a timeout has sent
                 stateObj.CloseSession();

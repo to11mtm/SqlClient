@@ -11,6 +11,8 @@ using System.Data;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient.Connection;
+using Microsoft.Data.SqlClient.Parser;
 using Microsoft.SqlServer.TDS.Error;
 using Microsoft.SqlServer.TDS.Servers;
 using Microsoft.SqlServer.TDS.TransactionManager;
@@ -324,6 +326,63 @@ public sealed class AsyncTransactionTests : IDisposable
         Assert.Equal(-2, exception.Number);
         Assert.Equal(ConnectionState.Closed, connection.State);
     }
+
+    /// <summary>
+    /// Ensures BEGIN is rejected while another one waits for its answer, and leaves the pending
+    /// transaction of the other one alone. With MARS, the connection does not count as busy then.
+    /// The simulated server has no MARS, so the test sets the pending transaction itself.
+    /// </summary>
+    [Fact]
+    public async Task BeginTransactionAsync_OtherBeginPending_ThrowsAndKeepsPendingTransaction()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        SqlInternalTransaction pending = SetPendingTransaction(connection);
+
+        // Act
+        Exception? exception = await Record.ExceptionAsync(
+            () => connection.BeginTransactionAsync().AsTask().WaitAsync(s_timeout));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Empty(_requests);
+        Assert.Same(pending, GetParser(connection).PendingTransaction);
+    }
+
+    /// <summary>
+    /// Ensures a synchronous BEGIN is rejected too while an asynchronous one waits for its answer.
+    /// </summary>
+    [Fact]
+    public async Task BeginTransaction_OtherBeginPending_ThrowsAndKeepsPendingTransaction()
+    {
+        // Arrange
+        using SqlConnection connection = await OpenAsync();
+        SqlInternalTransaction pending = SetPendingTransaction(connection);
+
+        // Act
+        Exception? exception = Record.Exception(() => connection.BeginTransaction());
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Empty(_requests);
+        Assert.Same(pending, GetParser(connection).PendingTransaction);
+    }
+
+    /// <summary>Acts like a BEGIN that was sent and not answered yet.</summary>
+    /// <param name="connection">The open connection.</param>
+    /// <returns>The pending transaction.</returns>
+    private static SqlInternalTransaction SetPendingTransaction(SqlConnection connection)
+    {
+        SqlInternalTransaction pending = new(
+            (SqlConnectionInternal)connection.InnerConnection,
+            TransactionType.LocalFromAPI,
+            outerTransaction: null);
+        GetParser(connection).PendingTransaction = pending;
+        return pending;
+    }
+
+    private static TdsParser GetParser(SqlConnection connection) =>
+        ((SqlConnectionInternal)connection.InnerConnection).Parser;
 
     /// <summary>Opens a connection to the simulated server.</summary>
     /// <param name="connectTimeout">

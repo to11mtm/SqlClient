@@ -9,6 +9,7 @@ using Microsoft.SqlServer.TDS.Authentication;
 using Microsoft.SqlServer.TDS.Login7;
 using Microsoft.SqlServer.TDS.PreLogin;
 using Microsoft.SqlServer.TDS.SQLBatch;
+using Microsoft.SqlServer.TDS.TransactionManager;
 using Microsoft.SqlServer.TDS.SSPI;
 
 namespace Microsoft.SqlServer.TDS
@@ -307,6 +308,12 @@ namespace Microsoft.SqlServer.TDS
                     {
                         // Create and inflate SQL batch token
                         Add(new TDSSQLBatchToken(_dataStream));
+                        break;
+                    }
+                case TDSMessageType.TransactionManager:
+                    {
+                        // Create and inflate transaction manager request token
+                        Add(new TDSTransactionManagerRequestToken(_dataStream));
                         break;
                     }
                 case TDSMessageType.Attention:

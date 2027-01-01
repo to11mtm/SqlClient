@@ -10049,106 +10049,8 @@ namespace Microsoft.Data.SqlClient.Parser
                     _connHandler.CheckEnlistedTransactionBinding();
                 }
 
-                stateObj._outputMessageType = TdsEnums.MT_TRANS;       // set message type
-                stateObj.SetTimeoutSeconds(timeout);
-
-                stateObj.SniContext = SniContext.Snix_Execute;
-
-                const int marsHeaderSize = 18; // 4 + 2 + 8 + 4
-                const int totalHeaderLength = 22; // 4 + 4 + 2 + 8 + 4
-                Debug.Assert(stateObj._outBytesUsed == stateObj._outputHeaderLen, "Output bytes written before total header length");
-                // Write total header length
-                WriteInt(totalHeaderLength, stateObj);
-                // Write mars header length
-                WriteInt(marsHeaderSize, stateObj);
-                WriteMarsHeaderData(stateObj, _currentTransaction);
-
-                WriteShort((short)request, stateObj); // write TransactionManager Request type
-
-                bool returnReader = false;
-
-                switch (request)
-                {
-                    case TdsEnums.TransactionManagerRequestType.GetDTCAddress:
-                        WriteShort(0, stateObj);
-
-                        returnReader = true;
-                        break;
-                    case TdsEnums.TransactionManagerRequestType.Propagate:
-                        if (buffer != null)
-                        {
-                            WriteShort(buffer.Length, stateObj);
-                            stateObj.WriteByteArray(buffer, buffer.Length, 0);
-                        }
-                        else
-                        {
-                            WriteShort(0, stateObj);
-                        }
-                        break;
-                    case TdsEnums.TransactionManagerRequestType.Begin:
-                        Debug.Assert(transaction != null, "Should have specified an internalTransaction when doing a BeginTransaction request!");
-
-                        // Only assign the passed in transaction if it is not equal to the current transaction.
-                        // And, if it is not equal, the current actually should be null.  Anything else
-                        // is a unexpected state.  The concern here is mainly for the mixed use of
-                        // T-SQL and API transactions.  See SQL BU DT 345300 for full details and repro.
-
-                        // Expected states:
-                        // 1) _pendingTransaction = null, _currentTransaction = null, non null transaction
-                        // passed in on BeginTransaction API call.
-                        // 2) _currentTransaction != null, _pendingTransaction = null, non null transaction
-                        // passed in but equivalent to _currentTransaction.
-
-                        // #1 will occur on standard BeginTransactionAPI call.  #2 should only occur if
-                        // t-sql transaction started followed by a call to SqlConnection.BeginTransaction.
-                        // Any other state is unknown.
-                        if (_currentTransaction != transaction)
-                        {
-                            Debug.Assert(_currentTransaction == null || true == _fResetConnection, "We should not have a current Tx at this point");
-                            PendingTransaction = transaction;
-                        }
-
-                        stateObj.WriteByte((byte)isoLevel);
-
-                        stateObj.WriteByte((byte)(transactionName.Length * 2)); // Write number of bytes (unicode string).
-                        WriteString(transactionName, stateObj);
-                        break;
-                    case TdsEnums.TransactionManagerRequestType.Promote:
-                        // No payload - except current transaction in header
-                        // Promote returns a DTC cookie.  However, the transaction cookie we use for the
-                        // connection does not change after a promote.
-                        break;
-                    case TdsEnums.TransactionManagerRequestType.Commit:
-
-                        Debug.Assert(transactionName.Length == 0, "Should not have a transaction name on Commit");
-                        stateObj.WriteByte((byte)0); // No xact name
-
-                        stateObj.WriteByte(0);  // No flags
-
-                        Debug.Assert(isoLevel == TdsEnums.TransactionManagerIsolationLevel.Unspecified, "Should not have isolation level other than unspecified on Commit!");
-                        // WriteByte((byte) 0, stateObj); // IsolationLevel
-                        // WriteByte((byte) 0, stateObj); // No begin xact name
-                        break;
-                    case TdsEnums.TransactionManagerRequestType.Rollback:
-
-                        stateObj.WriteByte((byte)(transactionName.Length * 2)); // Write number of bytes (unicode string).
-                        WriteString(transactionName, stateObj);
-
-                        stateObj.WriteByte(0);  // No flags
-
-                        Debug.Assert(isoLevel == TdsEnums.TransactionManagerIsolationLevel.Unspecified, "Should not have isolation level other than unspecified on Commit!");
-                        // WriteByte((byte) 0, stateObj); // IsolationLevel
-                        // WriteByte((byte) 0, stateObj); // No begin xact name
-                        break;
-                    case TdsEnums.TransactionManagerRequestType.Save:
-
-                        stateObj.WriteByte((byte)(transactionName.Length * 2)); // Write number of bytes (unicode string).
-                        WriteString(transactionName, stateObj);
-                        break;
-                    default:
-                        Debug.Fail("Unexpected TransactionManagerRequest");
-                        break;
-                }
+                WriteTransactionManagerRequest(buffer, request, transactionName, isoLevel, timeout, transaction, stateObj);
+                bool returnReader = request == TdsEnums.TransactionManagerRequestType.GetDTCAddress;
 
                 Task writeTask = stateObj.WritePacket(TdsEnums.HARDFLUSH);
                 Debug.Assert(writeTask == null, "Writes should not pend when writing sync");
@@ -10193,7 +10095,7 @@ namespace Microsoft.Data.SqlClient.Parser
             {
                 // SQLHotfix 50000518
                 // make sure we don't leave temporary fields set when leaving this function
-                _pendingTransaction = null;
+                ClearPendingTransaction(transaction);
 
                 _asyncWrite = hadAsyncWrites;
 
@@ -10201,6 +10103,255 @@ namespace Microsoft.Data.SqlClient.Parser
                 {
                     _connHandler.ThreadHasParserLockForClose = false;
                     _connHandler._parserLock.Release();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Clears the pending transaction if it belongs to the caller. With MARS, a begin of another
+        /// session can be waiting for its answer, which still needs its pending transaction.
+        /// </summary>
+        private void ClearPendingTransaction(SqlInternalTransaction transaction) =>
+            Interlocked.CompareExchange(ref _pendingTransaction, null, transaction);
+
+        /// <summary>
+        /// Writes a transaction manager request to the output buffer. The caller holds the parser lock
+        /// and flushes.
+        /// </summary>
+        private void WriteTransactionManagerRequest(
+            byte[] buffer,
+            TdsEnums.TransactionManagerRequestType request,
+            string transactionName,
+            TdsEnums.TransactionManagerIsolationLevel isoLevel,
+            int timeout,
+            SqlInternalTransaction transaction,
+            TdsParserStateObject stateObj)
+        {
+            // An asynchronous begin releases the parser lock while it waits for its answer. With MARS,
+            // another begin can arrive meanwhile, before the connection knows about the transaction.
+            // Only here, with the lock held, is it certain that no other begin is in progress.
+            if (request == TdsEnums.TransactionManagerRequestType.Begin &&
+                (_pendingTransaction != null ||
+                 (_currentTransaction != transaction && _currentTransaction?.HasParentTransaction == true)))
+            {
+                throw ADP.ParallelTransactionsNotSupported(_connHandler.Connection);
+            }
+
+            stateObj._outputMessageType = TdsEnums.MT_TRANS;       // set message type
+            stateObj.SetTimeoutSeconds(timeout);
+
+            stateObj.SniContext = SniContext.Snix_Execute;
+
+            const int marsHeaderSize = 18; // 4 + 2 + 8 + 4
+            const int totalHeaderLength = 22; // 4 + 4 + 2 + 8 + 4
+            Debug.Assert(stateObj._outBytesUsed == stateObj._outputHeaderLen, "Output bytes written before total header length");
+            // Write total header length
+            WriteInt(totalHeaderLength, stateObj);
+            // Write mars header length
+            WriteInt(marsHeaderSize, stateObj);
+            WriteMarsHeaderData(stateObj, _currentTransaction);
+
+            WriteShort((short)request, stateObj); // write TransactionManager Request type
+
+            switch (request)
+            {
+                case TdsEnums.TransactionManagerRequestType.GetDTCAddress:
+                    WriteShort(0, stateObj);
+
+                    break;
+                case TdsEnums.TransactionManagerRequestType.Propagate:
+                    if (buffer != null)
+                    {
+                        WriteShort(buffer.Length, stateObj);
+                        stateObj.WriteByteArray(buffer, buffer.Length, 0);
+                    }
+                    else
+                    {
+                        WriteShort(0, stateObj);
+                    }
+                    break;
+                case TdsEnums.TransactionManagerRequestType.Begin:
+                    Debug.Assert(transaction != null, "Should have specified an internalTransaction when doing a BeginTransaction request!");
+
+                    // Only assign the passed in transaction if it is not equal to the current transaction.
+                    // And, if it is not equal, the current actually should be null.  Anything else
+                    // is a unexpected state.  The concern here is mainly for the mixed use of
+                    // T-SQL and API transactions.  See SQL BU DT 345300 for full details and repro.
+
+                    // Expected states:
+                    // 1) _pendingTransaction = null, _currentTransaction = null, non null transaction
+                    // passed in on BeginTransaction API call.
+                    // 2) _currentTransaction != null, _pendingTransaction = null, non null transaction
+                    // passed in but equivalent to _currentTransaction.
+
+                    // #1 will occur on standard BeginTransactionAPI call.  #2 should only occur if
+                    // t-sql transaction started followed by a call to SqlConnection.BeginTransaction.
+                    // Any other state is unknown.
+                    if (_currentTransaction != transaction)
+                    {
+                        Debug.Assert(_currentTransaction == null || true == _fResetConnection, "We should not have a current Tx at this point");
+                        PendingTransaction = transaction;
+                    }
+
+                    stateObj.WriteByte((byte)isoLevel);
+
+                    stateObj.WriteByte((byte)(transactionName.Length * 2)); // Write number of bytes (unicode string).
+                    WriteString(transactionName, stateObj);
+                    break;
+                case TdsEnums.TransactionManagerRequestType.Promote:
+                    // No payload - except current transaction in header
+                    // Promote returns a DTC cookie.  However, the transaction cookie we use for the
+                    // connection does not change after a promote.
+                    break;
+                case TdsEnums.TransactionManagerRequestType.Commit:
+
+                    Debug.Assert(transactionName.Length == 0, "Should not have a transaction name on Commit");
+                    stateObj.WriteByte((byte)0); // No xact name
+
+                    stateObj.WriteByte(0);  // No flags
+
+                    Debug.Assert(isoLevel == TdsEnums.TransactionManagerIsolationLevel.Unspecified, "Should not have isolation level other than unspecified on Commit!");
+                    // WriteByte((byte) 0, stateObj); // IsolationLevel
+                    // WriteByte((byte) 0, stateObj); // No begin xact name
+                    break;
+                case TdsEnums.TransactionManagerRequestType.Rollback:
+
+                    stateObj.WriteByte((byte)(transactionName.Length * 2)); // Write number of bytes (unicode string).
+                    WriteString(transactionName, stateObj);
+
+                    stateObj.WriteByte(0);  // No flags
+
+                    Debug.Assert(isoLevel == TdsEnums.TransactionManagerIsolationLevel.Unspecified, "Should not have isolation level other than unspecified on Commit!");
+                    // WriteByte((byte) 0, stateObj); // IsolationLevel
+                    // WriteByte((byte) 0, stateObj); // No begin xact name
+                    break;
+                case TdsEnums.TransactionManagerRequestType.Save:
+
+                    stateObj.WriteByte((byte)(transactionName.Length * 2)); // Write number of bytes (unicode string).
+                    WriteString(transactionName, stateObj);
+                    break;
+                default:
+                    Debug.Fail("Unexpected TransactionManagerRequest");
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Sends a begin, commit, rollback or save request and completes when the server has answered.
+        /// Unlike <see cref="TdsExecuteTransactionManagerRequest"/>, no thread waits for the answer.
+        /// </summary>
+        /// <remarks>
+        /// Follows asynchronous commands: the parser lock is held only while writing, the first packet of
+        /// the answer is read asynchronously, and then the answer is parsed. It fits in one packet, unless
+        /// the server adds many messages. The connection counts as busy until then.
+        /// </remarks>
+        internal async Task TdsExecuteTransactionManagerRequestAsync(
+            TdsEnums.TransactionManagerRequestType request,
+            string transactionName,
+            TdsEnums.TransactionManagerIsolationLevel isoLevel,
+            int timeout,
+            SqlInternalTransaction transaction)
+        {
+            SqlConnectionInternal connHandler = _connHandler;
+
+            // With MARS, other requests can run on the physical session while this one waits
+            TdsParserStateObject stateObj = GetSession(connHandler);
+            connHandler.IncrementAsyncCount();
+            try
+            {
+                // Continuations must not run on the thread that reads packets
+                TaskCompletionSource<object> completion =
+                    new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                connHandler._parserLock.Wait(canReleaseFromAnyThread: true);
+                bool hadAsyncWrites = _asyncWrite;
+                try
+                {
+                    if (_state is TdsParserState.Closed or TdsParserState.Broken)
+                    {
+                        throw ADP.ClosedConnectionError();
+                    }
+
+                    _asyncWrite = true;
+
+                    // This validation step MUST be done after locking the connection to guarantee we
+                    // don't accidentally execute after the transaction has completed on a different
+                    // thread.
+                    connHandler.CheckEnlistedTransactionBinding();
+
+                    // Closing the connection has to end the wait. Another thread can close it as
+                    // soon as the lock is free, so this has to be done before.
+                    connHandler.AddWeakReference(
+                        stateObj,
+                        SqlReferenceCollection.TransactionRequestTag);
+
+                    WriteTransactionManagerRequest(
+                        buffer: null,
+                        request,
+                        transactionName,
+                        isoLevel,
+                        timeout,
+                        transaction,
+                        stateObj);
+                    Task writeTask = stateObj.ExecuteFlush();
+                    if (writeTask != null)
+                    {
+                        await writeTask.ConfigureAwait(false);
+                    }
+                }
+                catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+                {
+                    FailureCleanup(stateObj, e);
+                    throw;
+                }
+                finally
+                {
+                    _asyncWrite = hadAsyncWrites;
+                    connHandler._parserLock.Release();
+                }
+
+                stateObj.SniContext = SniContext.Snix_Read;
+
+                try
+                {
+                    stateObj.ReadSni(completion);
+                    await completion.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    stateObj._networkPacketTaskSource = null;
+                }
+
+                stateObj.CheckThrowSNIException();
+                Run(RunBehavior.UntilDone, null, null, null, stateObj);
+                if (stateObj.HasPendingData)
+                {
+                    // Run returns without reading the answer when the connection is broken, for example
+                    // by another MARS session. Nobody knows then whether the server did the request.
+                    throw ADP.ClosedConnectionError();
+                }
+
+                // If the retained ID is no longer valid (because we are enlisting in a new transaction)
+                // then it should be cleared
+                if (request == TdsEnums.TransactionManagerRequestType.Begin &&
+                    (transaction == null || transaction.TransactionId != _retainedTransactionId))
+                {
+                    _retainedTransactionId = SqlInternalTransaction.NullTransactionId;
+                }
+            }
+            finally
+            {
+                connHandler.RemoveWeakReference(stateObj);
+                try
+                {
+                    // Also deals with the attention that a timeout has sent. A late answer to a begin can
+                    // arrive with it, so the pending transaction and the busy state have to last until then.
+                    stateObj.CloseSession();
+                }
+                finally
+                {
+                    ClearPendingTransaction(transaction);
+                    connHandler.DecrementAsyncCount();
                 }
             }
         }

@@ -7,6 +7,8 @@ using System.Diagnostics;
 using System.Threading;
 using Microsoft.Data.ProviderBase;
 
+using Microsoft.Data.SqlClient.Parser;
+
 namespace Microsoft.Data.SqlClient
 {
     internal sealed class SqlReferenceCollection : DbReferenceCollection
@@ -29,16 +31,18 @@ namespace Microsoft.Data.SqlClient
         internal const int DataReaderTag = 1;
         internal const int CommandTag = 2;
         internal const int BulkCopyTag = 3;
+        internal const int TransactionRequestTag = 4;
 
         private static readonly Func<SqlDataReader, bool> s_hasOpenReaderFunc = HasOpenReaderPredicate;
         private static FindLiveReaderContext s_cachedFindLiveReaderContext;
 
         public override void Add(object value, int tag)
         {
-            Debug.Assert(DataReaderTag == tag || CommandTag == tag || BulkCopyTag == tag, "unexpected tag?");
+            Debug.Assert(DataReaderTag == tag || CommandTag == tag || BulkCopyTag == tag || TransactionRequestTag == tag, "unexpected tag?");
             Debug.Assert(DataReaderTag != tag || value is SqlDataReader, "tag doesn't match object type: SqlDataReader");
             Debug.Assert(CommandTag != tag || value is SqlCommand, "tag doesn't match object type: SqlCommand");
             Debug.Assert(BulkCopyTag != tag || value is SqlBulkCopy, "tag doesn't match object type: SqlBulkCopy");
+            Debug.Assert(TransactionRequestTag != tag || value is TdsParserStateObject, "tag doesn't match object type: TdsParserStateObject");
 
             base.AddItem(value, tag);
         }
@@ -64,7 +68,7 @@ namespace Microsoft.Data.SqlClient
 
         protected override void NotifyItem(int tag, object value)
         {
-            Debug.Assert(DataReaderTag == tag || CommandTag == tag || BulkCopyTag == tag, "unexpected tag?");
+            Debug.Assert(DataReaderTag == tag || CommandTag == tag || BulkCopyTag == tag || TransactionRequestTag == tag, "unexpected tag?");
 
             if (tag == DataReaderTag)
             {
@@ -85,11 +89,15 @@ namespace Microsoft.Data.SqlClient
                 Debug.Assert(value is SqlBulkCopy, "Incorrect object type");
                 ((SqlBulkCopy)value).OnConnectionClosed();
             }
+            else if (tag == TransactionRequestTag)
+            {
+                ((TdsParserStateObject)value).OnConnectionClosed();
+            }
         }
 
         public override void Remove(object value)
         {
-            Debug.Assert(value is SqlDataReader || value is SqlCommand || value is SqlBulkCopy, "SqlReferenceCollection.Remove expected a SqlDataReader or SqlCommand or SqlBulkCopy");
+            Debug.Assert(value is SqlDataReader || value is SqlCommand || value is SqlBulkCopy || value is TdsParserStateObject, "SqlReferenceCollection.Remove expected a SqlDataReader, SqlCommand, SqlBulkCopy or TdsParserStateObject");
 
             base.RemoveItem(value);
         }

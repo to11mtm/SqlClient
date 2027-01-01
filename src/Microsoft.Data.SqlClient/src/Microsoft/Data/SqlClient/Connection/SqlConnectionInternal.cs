@@ -973,6 +973,50 @@ namespace Microsoft.Data.SqlClient.Connection
             }
         }
 
+        /// <summary>Asynchronous version of <see cref="BeginSqlTransaction"/>.</summary>
+        internal async Task<SqlTransaction> BeginSqlTransactionAsync(
+            IsolationLevel iso,
+            bool shouldReconnect)
+        {
+            ValidateConnectionForExecute(null);
+
+            // Another thread can close the connection at any time, which clears these. Read them
+            // once.
+            TdsParser parser = _parser;
+            SqlConnection connection = Connection;
+            if (parser == null || connection == null)
+            {
+                throw ADP.ClosedConnectionError();
+            }
+
+            SqlInternalTransaction currentTransaction = parser.CurrentTransaction;
+            if (currentTransaction?.HasParentTransaction == true)
+            {
+                throw ADP.ParallelTransactionsNotSupported(connection);
+            }
+
+            if (iso == IsolationLevel.Unspecified)
+            {
+                // Default to ReadCommitted if unspecified.
+                iso = IsolationLevel.ReadCommitted;
+            }
+
+            SqlTransaction transaction = new(
+                this,
+                connection,
+                iso,
+                parser._fResetConnection ? null : currentTransaction);
+            SqlInternalTransaction internalTransaction = transaction.InternalTransaction;
+            internalTransaction.RestoreBrokenConnection = shouldReconnect;
+            await ExecuteTransactionAsync(
+                TransactionRequest.Begin,
+                null,
+                iso,
+                internalTransaction).ConfigureAwait(false);
+            internalTransaction.RestoreBrokenConnection = false;
+            return transaction;
+        }
+
         internal void BreakConnection()
         {
             SqlClientEventSource.Log.TryTraceEvent(
@@ -1124,13 +1168,31 @@ namespace Microsoft.Data.SqlClient.Connection
             SqlInternalTransaction internalTransaction,
             bool isDelegateControlRequest)
         {
+            if (!CanExecuteTransaction(transactionRequest))
+            {
+                return;
+            }
+
+            string transactionName = name ?? string.Empty;
+
+            ExecuteTransactionInternal(transactionRequest, transactionName, iso, internalTransaction, isDelegateControlRequest);
+        }
+
+        /// <summary>
+        /// Checks whether the connection can run the request.
+        /// </summary>
+        /// <returns>
+        /// <see langword="false"/> when there is nothing to do, because the rollback has happened already.
+        /// </returns>
+        private bool CanExecuteTransaction(TransactionRequest transactionRequest)
+        {
             if (IsConnectionDoomed)
             {
                 // Doomed means we can't do anything else...
                 if (transactionRequest is TransactionRequest.Rollback or
                                           TransactionRequest.IfRollback)
                 {
-                    return;
+                    return false;
                 }
 
                 throw SQL.ConnectionDoomed();
@@ -1140,15 +1202,15 @@ namespace Microsoft.Data.SqlClient.Connection
                                       TransactionRequest.Rollback or
                                       TransactionRequest.IfRollback)
             {
-                if (!Parser.MARSOn && Parser._physicalStateObj.BcpLock)
+                // Another thread can close the connection at any time, which clears the parser
+                TdsParser parser = Parser ?? throw ADP.ClosedConnectionError();
+                if (!parser.MARSOn && parser._physicalStateObj.BcpLock)
                 {
                     throw SQL.ConnectionLockedForBcpEvent();
                 }
             }
 
-            string transactionName = name ?? string.Empty;
-
-            ExecuteTransactionInternal(transactionRequest, transactionName, iso, internalTransaction, isDelegateControlRequest);
+            return true;
         }
 
         internal SqlDataReader FindLiveReader(SqlCommand command)
@@ -2906,6 +2968,94 @@ namespace Microsoft.Data.SqlClient.Connection
             Debug.Assert(CurrentTransaction != null, "delegated/enlisted transaction with null current transaction?");
         }
 
+        private static TdsEnums.TransactionManagerIsolationLevel GetTransactionManagerIsolationLevel(
+            System.Data.IsolationLevel iso) =>
+            iso switch
+            {
+                System.Data.IsolationLevel.Unspecified => TdsEnums.TransactionManagerIsolationLevel.Unspecified,
+                System.Data.IsolationLevel.ReadCommitted => TdsEnums.TransactionManagerIsolationLevel.ReadCommitted,
+                System.Data.IsolationLevel.ReadUncommitted => TdsEnums.TransactionManagerIsolationLevel.ReadUncommitted,
+                System.Data.IsolationLevel.RepeatableRead => TdsEnums.TransactionManagerIsolationLevel.RepeatableRead,
+                System.Data.IsolationLevel.Serializable => TdsEnums.TransactionManagerIsolationLevel.Serializable,
+                System.Data.IsolationLevel.Snapshot => TdsEnums.TransactionManagerIsolationLevel.Snapshot,
+                System.Data.IsolationLevel.Chaos => throw SQL.NotSupportedIsolationLevel(iso),
+                _ => throw ADP.InvalidIsolationLevel(iso),
+            };
+
+        private void TrackIsolationLevel(
+            TdsEnums.TransactionManagerRequestType requestType,
+            TdsEnums.TransactionManagerIsolationLevel isoLevel)
+        {
+            // The request throws if Begin fails, so reaching this point
+            // means a non-default isolation level was applied successfully.
+            //
+            // Dedicated Synapse pools are excluded. Note that the TM request itself does
+            // succeed there even for levels the equivalent T-SQL statement rejects with 104409,
+            // so the absence of an exception is not evidence that the session level actually
+            // changed: those pools operate exclusively at READ UNCOMMITTED and coerce the
+            // request. Marking the connection dirty would therefore schedule a reset that can
+            // only fail, for a session level that never diverged in the first place.
+            if (requestType == TdsEnums.TransactionManagerRequestType.Begin &&
+                isoLevel != TdsEnums.TransactionManagerIsolationLevel.Unspecified &&
+                isoLevel != TdsEnums.TransactionManagerIsolationLevel.ReadCommitted &&
+                !ADP.IsAzureSynapseDedicatedPoolEndpoint(ConnectionOptions.DataSource))
+            {
+                _isolationLevelDirty = true;
+            }
+        }
+
+        /// <summary>
+        /// Asynchronous version of <see cref="ExecuteTransaction"/> for transactions of the API.
+        /// Delegated transactions are completed by System.Transactions, which is synchronous.
+        /// </summary>
+        internal async Task ExecuteTransactionAsync(
+            TransactionRequest transactionRequest,
+            string name,
+            System.Data.IsolationLevel iso,
+            SqlInternalTransaction internalTransaction)
+        {
+            if (!CanExecuteTransaction(transactionRequest))
+            {
+                return;
+            }
+
+            TdsEnums.TransactionManagerIsolationLevel isoLevel =
+                GetTransactionManagerIsolationLevel(iso);
+            TdsEnums.TransactionManagerRequestType requestType = transactionRequest switch
+            {
+                TransactionRequest.Begin => TdsEnums.TransactionManagerRequestType.Begin,
+                TransactionRequest.Commit => TdsEnums.TransactionManagerRequestType.Commit,
+                TransactionRequest.IfRollback or TransactionRequest.Rollback => TdsEnums.TransactionManagerRequestType.Rollback,
+                TransactionRequest.Save => TdsEnums.TransactionManagerRequestType.Save,
+                _ => throw new ArgumentOutOfRangeException(nameof(transactionRequest)),
+            };
+
+            if (internalTransaction is { RestoreBrokenConnection: true })
+            {
+                // There is no specific timeout for BeginTransaction, uses ConnectTimeout
+                Task reconnectTask = internalTransaction.Parent.Connection.ValidateAndReconnect(
+                    beforeDisconnect: null,
+                    ADP.InfiniteConnectionTimeout);
+                if (reconnectTask != null)
+                {
+                    await reconnectTask.ConfigureAwait(false);
+                    internalTransaction.ConnectionHasBeenRestored = true;
+                    return;
+                }
+            }
+
+            // Another thread can close the connection at any time, which clears the parser
+            TdsParser parser = _parser ?? throw ADP.ClosedConnectionError();
+            await parser.TdsExecuteTransactionManagerRequestAsync(
+                requestType,
+                name ?? string.Empty,
+                isoLevel,
+                ConnectionOptions.ConnectTimeout,
+                internalTransaction).ConfigureAwait(false);
+
+            TrackIsolationLevel(requestType, isoLevel);
+        }
+
         private void ExecuteTransactionInternal(
             TransactionRequest transactionRequest,
             string transactionName,
@@ -2914,33 +3064,8 @@ namespace Microsoft.Data.SqlClient.Connection
             bool isDelegateControlRequest)
         {
             TdsEnums.TransactionManagerRequestType requestType = TdsEnums.TransactionManagerRequestType.Begin;
-            TdsEnums.TransactionManagerIsolationLevel isoLevel = TdsEnums.TransactionManagerIsolationLevel.ReadCommitted;
-
-            switch (iso)
-            {
-                case System.Data.IsolationLevel.Unspecified:
-                    isoLevel = TdsEnums.TransactionManagerIsolationLevel.Unspecified;
-                    break;
-                case System.Data.IsolationLevel.ReadCommitted:
-                    isoLevel = TdsEnums.TransactionManagerIsolationLevel.ReadCommitted;
-                    break;
-                case System.Data.IsolationLevel.ReadUncommitted:
-                    isoLevel = TdsEnums.TransactionManagerIsolationLevel.ReadUncommitted;
-                    break;
-                case System.Data.IsolationLevel.RepeatableRead:
-                    isoLevel = TdsEnums.TransactionManagerIsolationLevel.RepeatableRead;
-                    break;
-                case System.Data.IsolationLevel.Serializable:
-                    isoLevel = TdsEnums.TransactionManagerIsolationLevel.Serializable;
-                    break;
-                case System.Data.IsolationLevel.Snapshot:
-                    isoLevel = TdsEnums.TransactionManagerIsolationLevel.Snapshot;
-                    break;
-                case System.Data.IsolationLevel.Chaos:
-                    throw SQL.NotSupportedIsolationLevel(iso);
-                default:
-                    throw ADP.InvalidIsolationLevel(iso);
-            }
+            TdsEnums.TransactionManagerIsolationLevel isoLevel =
+                GetTransactionManagerIsolationLevel(iso);
 
             TdsParserStateObject stateObj = _parser._physicalStateObj;
             TdsParser parser = _parser;
@@ -3049,22 +3174,7 @@ namespace Microsoft.Data.SqlClient.Connection
                     stateObj,
                     isDelegateControlRequest);
 
-                // TdsExecuteTransactionManagerRequest throws if Begin fails, so reaching this point
-                // means a non-default isolation level was applied successfully.
-                //
-                // Dedicated Synapse pools are excluded. Note that the TM request itself does
-                // succeed there even for levels the equivalent T-SQL statement rejects with 104409,
-                // so the absence of an exception is not evidence that the session level actually
-                // changed: those pools operate exclusively at READ UNCOMMITTED and coerce the
-                // request. Marking the connection dirty would therefore schedule a reset that can
-                // only fail, for a session level that never diverged in the first place.
-                if (requestType == TdsEnums.TransactionManagerRequestType.Begin &&
-                    isoLevel != TdsEnums.TransactionManagerIsolationLevel.Unspecified &&
-                    isoLevel != TdsEnums.TransactionManagerIsolationLevel.ReadCommitted &&
-                    !ADP.IsAzureSynapseDedicatedPoolEndpoint(ConnectionOptions.DataSource))
-                {
-                    _isolationLevelDirty = true;
-                }
+                TrackIsolationLevel(requestType, isoLevel);
             }
             finally
             {

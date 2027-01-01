@@ -128,6 +128,12 @@ namespace Microsoft.SqlServer.TDS.EndPoint
                             responseMessages = Server.OnRPCRequest(Session, MessageBeingReceived);
                             break;
                         }
+                    case TDSMessageType.TransactionManager:
+                        {
+                            // Call into the subscriber to process the packet
+                            responseMessages = Server.OnTransactionManagerRequest(Session, MessageBeingReceived);
+                            break;
+                        }
                     case TDSMessageType.Attention:
                         {
                             // Call into the subscriber to process the packet

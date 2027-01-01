@@ -1,3 +1,4 @@
+#if NET
 namespace SqlClient_AsyncProgramming_MultipleCommandsEx;
 
 using System;
@@ -52,7 +53,8 @@ class Program
             new SqlConnection(connectionString))
         {
             await awConnection.OpenAsync();
-            updateTx = await Task.Run(() => awConnection.BeginTransaction());
+            // The asynchronous transaction methods are available on .NET, not on .NET Framework.
+            updateTx = (SqlTransaction)await awConnection.BeginTransactionAsync();
 
             vendorCmd = new SqlCommand(vendorSQL, awConnection);
             vendorCmd.Transaction = updateTx;
@@ -105,7 +107,7 @@ class Program
                 }
             }
             Console.WriteLine("Total Records Updated: ", totalRecordsUpdated.ToString());
-            await Task.Run(() => updateTx.Rollback());
+            await updateTx.RollbackAsync();
             Console.WriteLine("Transaction Rolled Back");
         }
     }
@@ -117,3 +119,4 @@ class Program
     }
 }
 // </Snippet1>
+#endif

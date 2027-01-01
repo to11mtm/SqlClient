@@ -8,6 +8,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Common;
 using Microsoft.Data.SqlClient.Connection;
 using Microsoft.Data.SqlClient.Diagnostics;
@@ -290,6 +291,199 @@ namespace Microsoft.Data.SqlClient
                 }
             }
         }
+
+        #if NET
+        #nullable enable
+        // A request that was sent is never cancelled, because nobody could tell then what became of
+        // the transaction.
+        //
+        // DiagnosticTransactionScope and SqlClientEventScope are ref structs and can not be used
+        // across an await, so these methods write the events themselves. Scopes of asynchronous
+        // calls overlap: {{0}} adds the ID of the scope to its text, to match it with its exit
+        // event. The text is formatted twice, so it must not contain names, which can have braces.
+
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/CommitAsync/*' />
+        public override async Task CommitAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZombieCheck();
+
+            SqlInternalTransaction transaction = InternalTransaction;
+            Guid operationId = s_diagnosticListener.WriteTransactionCommitBefore(
+                _isolationLevel,
+                _connection,
+                transaction);
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlTransaction.CommitAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectId);
+            SqlClientEventSource.Log.TryCorrelationTraceEvent(
+                "SqlTransaction.CommitAsync | API | Correlation | Object Id {0}, Activity Id {1}, Client Connection Id {2}",
+                ObjectId,
+                ActivityCorrelator.Current,
+                _connection.ClientConnectionId);
+            try
+            {
+                await ExecuteFromApiAsync(transaction.CommitAsync).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                s_diagnosticListener.WriteTransactionCommitError(
+                    operationId,
+                    _isolationLevel,
+                    _connection,
+                    transaction,
+                    ex);
+
+                // GitHub Issue #130 - When a timeout exception has occurred on transaction
+                // completion request, this connection may not be in reusable state. We will abort
+                // this connection and make sure it does not go back to the pool.
+                if (ex.InnerException is Win32Exception innerException &&
+                    innerException.NativeErrorCode == TdsEnums.SNI_WAIT_TIMEOUT)
+                {
+                    _connection.Abort(ex);
+                }
+
+                throw;
+            }
+            finally
+            {
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
+            }
+
+            s_diagnosticListener.WriteTransactionCommitAfter(
+                operationId,
+                _isolationLevel,
+                _connection,
+                transaction);
+        }
+
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/RollbackAsync/*' />
+        public override Task RollbackAsync(CancellationToken cancellationToken = default)
+        {
+            if (!IsPartialZombie)
+            {
+                return RollbackAsync(
+                    name: null,
+                    static (transaction, _) => transaction.RollbackAsync(),
+                    cancellationToken);
+            }
+
+            SqlClientEventSource.Log.TryAdvancedTraceEvent(
+                "SqlTransaction.RollbackAsync | ADV | Object Id {0}, partial zombie no rollback required",
+                ObjectId);
+
+            InternalTransaction = null; // Complete the deferred zombification.
+            return Task.CompletedTask;
+        }
+
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/RollbackAsyncSavepointName/*' />
+        public override Task RollbackAsync(
+            string savepointName,
+            CancellationToken cancellationToken = default) =>
+            RollbackAsync(
+                savepointName,
+                static (transaction, name) => transaction.RollbackAsync(name),
+                cancellationToken);
+
+        private async Task RollbackAsync(
+            string? name,
+            Func<SqlInternalTransaction, string?, Task> rollback,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZombieCheck();
+
+            SqlInternalTransaction transaction = InternalTransaction;
+            Guid operationId = s_diagnosticListener.WriteTransactionRollbackBefore(
+                _isolationLevel,
+                _connection,
+                transaction,
+                name);
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlTransaction.RollbackAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectId);
+            SqlClientEventSource.Log.TryCorrelationTraceEvent(
+                "SqlTransaction.RollbackAsync | API | Correlation | Object Id {0}, Activity Id {1}, Client Connection Id {2}",
+                ObjectId,
+                ActivityCorrelator.Current,
+                _connection.ClientConnectionId);
+            try
+            {
+                await ExecuteFromApiAsync(() => rollback(transaction, name)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                s_diagnosticListener.WriteTransactionRollbackError(
+                    operationId,
+                    _isolationLevel,
+                    _connection,
+                    transaction,
+                    ex,
+                    name);
+                throw;
+            }
+            finally
+            {
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
+            }
+
+            s_diagnosticListener.WriteTransactionRollbackAfter(
+                operationId,
+                _isolationLevel,
+                _connection,
+                transaction,
+                name);
+        }
+
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/SaveAsync/*' />
+        public override async Task SaveAsync(
+            string savepointName,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZombieCheck();
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlTransaction.SaveAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectId);
+            SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
+            try
+            {
+                await InternalTransaction.SaveAsync(savepointName).ConfigureAwait(false);
+            }
+            finally
+            {
+                SqlStatistics.StopTimer(statistics);
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
+            }
+        }
+
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/DisposeAsync/*' />
+        public override async ValueTask DisposeAsync()
+        {
+            if (!IsZombied && !IsPartialZombie)
+            {
+                await InternalTransaction.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
+
+        private async Task ExecuteFromApiAsync(Func<Task> request)
+        {
+            SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
+            _isFromApi = true;
+            try
+            {
+                await request().ConfigureAwait(false);
+            }
+            finally
+            {
+                SqlStatistics.StopTimer(statistics);
+                _isFromApi = false;
+            }
+        }
+        #nullable disable
+        #endif
 
         internal void Zombie()
         {

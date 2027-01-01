@@ -169,6 +169,14 @@
             "WarmupCount": 1,
             "RowCount": 0
         },
+        "AsyncTransactionRunnerConfig": {
+            "Enabled": true,
+            "LaunchCount": 1,
+            "IterationCount": 20,
+            "InvocationCount": 4,
+            "WarmupCount": 2,
+            "RowCount": 0
+        },
         "TransactionScopeIsolationRunnerConfig": {
             "Enabled": true,
             "LaunchCount": 1,

@@ -1378,6 +1378,57 @@ namespace Microsoft.Data.SqlClient
             }
         }
 
+        #if NET
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginDbTransactionAsync/*' />
+        protected override async ValueTask<DbTransaction> BeginDbTransactionAsync(
+            IsolationLevel isolationLevel,
+            CancellationToken cancellationToken)
+        {
+            // A request that was sent is not cancelled: the server could have begun the transaction
+            cancellationToken.ThrowIfCancellationRequested();
+
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlConnection.BeginDbTransactionAsync | API | Object Id {0}, Isolation Level {1}, Scope {{0}}",
+                ObjectID,
+                (int)isolationLevel);
+            try
+            {
+                Task reconnectTask = _currentReconnectionTask;
+                if (reconnectTask is { IsCompleted: false })
+                {
+                    // A failure shows when the connection is used
+                    await Task.WhenAny(reconnectTask).ConfigureAwait(false);
+                }
+
+                SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
+                try
+                {
+                    SqlTransaction transaction;
+                    bool isFirstAttempt = true;
+                    do
+                    {
+                        // do not reconnect twice
+                        transaction = await GetOpenTdsConnection()
+                            .BeginSqlTransactionAsync(isolationLevel, isFirstAttempt)
+                            .ConfigureAwait(false);
+                        isFirstAttempt = false;
+                        // The internal transaction is null if another thread has closed the connection
+                    } while (transaction.InternalTransaction?.ConnectionHasBeenRestored == true);
+
+                    return transaction;
+                }
+                finally
+                {
+                    SqlStatistics.StopTimer(statistics);
+                }
+            }
+            finally
+            {
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
+            }
+        }
+        #endif
+
         /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginTransactionIsoTransactionName/*' />
         public SqlTransaction BeginTransaction(IsolationLevel iso, string transactionName)
         {

@@ -22,6 +22,7 @@ using Microsoft.SqlServer.TDS.Login7;
 using Microsoft.SqlServer.TDS.LoginAck;
 using Microsoft.SqlServer.TDS.PreLogin;
 using Microsoft.SqlServer.TDS.SSPI;
+using Microsoft.SqlServer.TDS.TransactionManager;
 
 namespace Microsoft.SqlServer.TDS.Servers
 {
@@ -513,6 +514,54 @@ namespace Microsoft.SqlServer.TDS.Servers
             // Delegate to the query engine
             return Engine.ExecuteRPC(session, message);
         }
+
+        /// <summary>
+        /// Called with every transaction manager request before it is answered. It can wait, to act like a slow server.
+        /// The request fails with the returned error, or succeeds when it returns null. Without a handler the server
+        /// does not support transactions.
+        /// </summary>
+        public Func<TDSTransactionManagerRequestToken, TDSErrorToken> OnTransactionManagerRequestReceived { get; set; }
+
+        /// <summary>
+        /// It is called when a transaction manager request arrives
+        /// </summary>
+        public virtual TDSMessageCollection OnTransactionManagerRequest(ITDSServerSession session, TDSMessage message)
+        {
+            if (OnTransactionManagerRequestReceived == null)
+            {
+                throw new NotImplementedException($"Handler of TDS message \"{message.MessageType}\" is not implemented");
+            }
+
+            TDSTransactionManagerRequestToken request = (TDSTransactionManagerRequestToken)message[0];
+            TDSMessage response = new TDSMessage(TDSMessageType.Response);
+
+            TDSErrorToken error = OnTransactionManagerRequestReceived(request);
+            if (error != null)
+            {
+                response.Add(error);
+                response.Add(new TDSDoneToken(TDSDoneTokenStatusType.Final | TDSDoneTokenStatusType.Error));
+                return new TDSMessageCollection(response);
+            }
+
+            switch (request.RequestType)
+            {
+                case TDSTransactionManagerRequestType.Begin:
+                    response.Add(new TDSEnvChangeToken(TDSEnvChangeTokenType.BeginTransaction, TransactionDescriptor));
+                    break;
+                case TDSTransactionManagerRequestType.Commit:
+                    response.Add(new TDSEnvChangeToken(TDSEnvChangeTokenType.CommitTransaction, null, TransactionDescriptor));
+                    break;
+                case TDSTransactionManagerRequestType.Rollback when request.Payload[0] == 0:
+                    response.Add(new TDSEnvChangeToken(TDSEnvChangeTokenType.RollbackTransaction, null, TransactionDescriptor));
+                    break;
+            }
+
+            response.Add(new TDSDoneToken(TDSDoneTokenStatusType.Final));
+            return new TDSMessageCollection(response);
+        }
+
+        /// <summary>Descriptor of every transaction this server begins</summary>
+        private const long TransactionDescriptor = 42;
 
         /// <summary>
         /// It is called when attention arrives

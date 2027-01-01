@@ -371,6 +371,20 @@ namespace Microsoft.SqlServer.TDS.EnvChange
 
                         break;
                     }
+                case TDSEnvChangeTokenType.BeginTransaction:
+                case TDSEnvChangeTokenType.CommitTransaction:
+                case TDSEnvChangeTokenType.RollbackTransaction:
+                    {
+                        // Transaction descriptors: new value when one begins, old value when one ends
+                        foreach (object value in new[] { NewValue, OldValue })
+                        {
+                            byte[] descriptor = value is null ? new byte[0] : BitConverter.GetBytes((long)value);
+                            cache.WriteByte((byte)descriptor.Length);
+                            cache.Write(descriptor, 0, descriptor.Length);
+                        }
+
+                        break;
+                    }
                 default:
                     {
                         throw new Exception("Unrecognized environment change type");

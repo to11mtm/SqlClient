@@ -197,82 +197,110 @@ namespace Microsoft.Data.SqlClient
 
         private async Task ExecuteAsync(TransactionRequest request, string name)
         {
-            // Another thread can close the connection at any time, which clears the field. Read it
-            // once.
-            SqlConnectionInternal innerConnection =
-                _innerConnection ?? throw ADP.ClosedConnectionError();
-            if (innerConnection.IsLockedForBulkCopy)
-            {
-                throw SQL.ConnectionLockedForBcpEvent();
-            }
-
-            innerConnection.ValidateConnectionForExecute(null);
-
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlInternalTransaction.ExecuteAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectID);
+            SqlClientEventSource.Log.TryTraceEvent(
+                "SqlInternalTransaction.ExecuteAsync | INFO | Object Id {0}, Request {1}, Name '{2}'",
+                ObjectID,
+                request,
+                name);
             try
             {
-                await innerConnection
-                    .ExecuteTransactionAsync(request, name, IsolationLevel.Unspecified, null)
-                    .ConfigureAwait(false);
-                if (request == TransactionRequest.Commit)
+                // Another thread can close the connection at any time, which clears the field. Read it
+                // once.
+                SqlConnectionInternal innerConnection =
+                    _innerConnection ?? throw ADP.ClosedConnectionError();
+                if (innerConnection.IsLockedForBulkCopy)
                 {
-                    ZombieParent();
+                    throw SQL.ConnectionLockedForBcpEvent();
+                }
+
+                innerConnection.ValidateConnectionForExecute(null);
+
+                try
+                {
+                    await innerConnection
+                        .ExecuteTransactionAsync(request, name, IsolationLevel.Unspecified, null)
+                        .ConfigureAwait(false);
+                    if (request == TransactionRequest.Commit)
+                    {
+                        ZombieParent();
+                    }
+                }
+                catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+                {
+                    await CheckTransactionLevelAndZombieAsync().ConfigureAwait(false);
+                    throw;
                 }
             }
-            catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+            finally
             {
-                await CheckTransactionLevelAndZombieAsync().ConfigureAwait(false);
-                throw;
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
             }
         }
 
         /// <summary>Asynchronous version of <see cref="Rollback()"/>.</summary>
         internal async Task RollbackAsync()
         {
-            SqlConnectionInternal innerConnection = _innerConnection;
-            if (innerConnection == null || (_disposing && IsBrokenOrClosed(innerConnection)))
-            {
-                return;
-            }
-
-            if (innerConnection.IsLockedForBulkCopy)
-            {
-                throw SQL.ConnectionLockedForBcpEvent();
-            }
-
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlInternalTransaction.RollbackAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectID);
             try
             {
-                innerConnection.ValidateConnectionForExecute(null);
-            }
-            catch (Exception e) when (
-                _disposing && ADP.IsCatchableExceptionType(e) && IsBrokenOrClosed(innerConnection))
-            {
-                return;
-            }
-
-            try
-            {
-                await innerConnection
-                    .ExecuteTransactionAsync(
-                        TransactionRequest.IfRollback,
-                        null,
-                        IsolationLevel.Unspecified,
-                        null)
-                    .ConfigureAwait(false);
-                Zombie();
-            }
-            catch (Exception e) when (ADP.IsCatchableExceptionType(e))
-            {
-                await CheckTransactionLevelAndZombieAsync().ConfigureAwait(false);
-                if (!_disposing)
+                SqlConnectionInternal innerConnection = _innerConnection;
+                if (innerConnection == null || (_disposing && IsBrokenOrClosed(innerConnection)))
                 {
-                    throw;
+                    return;
                 }
+
+                if (innerConnection.IsLockedForBulkCopy)
+                {
+                    throw SQL.ConnectionLockedForBcpEvent();
+                }
+
+                try
+                {
+                    innerConnection.ValidateConnectionForExecute(null);
+                }
+                catch (Exception e) when (
+                    _disposing && ADP.IsCatchableExceptionType(e) && IsBrokenOrClosed(innerConnection))
+                {
+                    return;
+                }
+
+                try
+                {
+                    await innerConnection
+                        .ExecuteTransactionAsync(
+                            TransactionRequest.IfRollback,
+                            null,
+                            IsolationLevel.Unspecified,
+                            null)
+                        .ConfigureAwait(false);
+                    Zombie();
+                }
+                catch (Exception e) when (ADP.IsCatchableExceptionType(e))
+                {
+                    await CheckTransactionLevelAndZombieAsync().ConfigureAwait(false);
+                    if (!_disposing)
+                    {
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
             }
         }
 
         /// <summary>Asynchronous version of <see cref="Dispose()"/>.</summary>
         internal async Task DisposeAsync()
         {
+            SqlClientEventSource.Log.TryPoolerTraceEvent(
+                "SqlInternalTransaction.DisposeAsync | RES | CPOOL | Object Id {0}, Disposing",
+                ObjectID);
             if (_innerConnection != null)
             {
                 _disposing = true;

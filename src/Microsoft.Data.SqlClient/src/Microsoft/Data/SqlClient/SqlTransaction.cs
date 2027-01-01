@@ -296,6 +296,11 @@ namespace Microsoft.Data.SqlClient
         #nullable enable
         // A request that was sent is never cancelled, because nobody could tell then what became of
         // the transaction.
+        //
+        // DiagnosticTransactionScope and SqlClientEventScope are ref structs and can not be used
+        // across an await, so these methods write the events themselves. Scopes of asynchronous
+        // calls overlap: {{0}} adds the ID of the scope to its text, to match it with its exit
+        // event. The text is formatted twice, so it must not contain names, which can have braces.
 
         /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/CommitAsync/*' />
         public override async Task CommitAsync(CancellationToken cancellationToken = default)
@@ -303,12 +308,19 @@ namespace Microsoft.Data.SqlClient
             cancellationToken.ThrowIfCancellationRequested();
             ZombieCheck();
 
-            // DiagnosticTransactionScope is a ref struct and can not be used across an await
             SqlInternalTransaction transaction = InternalTransaction;
             Guid operationId = s_diagnosticListener.WriteTransactionCommitBefore(
                 _isolationLevel,
                 _connection,
                 transaction);
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlTransaction.CommitAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectId);
+            SqlClientEventSource.Log.TryCorrelationTraceEvent(
+                "SqlTransaction.CommitAsync | API | Correlation | Object Id {0}, Activity Id {1}, Client Connection Id {2}",
+                ObjectId,
+                ActivityCorrelator.Current,
+                _connection.ClientConnectionId);
             try
             {
                 await ExecuteFromApiAsync(transaction.CommitAsync).ConfigureAwait(false);
@@ -333,6 +345,10 @@ namespace Microsoft.Data.SqlClient
 
                 throw;
             }
+            finally
+            {
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
+            }
 
             s_diagnosticListener.WriteTransactionCommitAfter(
                 operationId,
@@ -351,6 +367,10 @@ namespace Microsoft.Data.SqlClient
                     static (transaction, _) => transaction.RollbackAsync(),
                     cancellationToken);
             }
+
+            SqlClientEventSource.Log.TryAdvancedTraceEvent(
+                "SqlTransaction.RollbackAsync | ADV | Object Id {0}, partial zombie no rollback required",
+                ObjectId);
 
             InternalTransaction = null; // Complete the deferred zombification.
             return Task.CompletedTask;
@@ -379,6 +399,14 @@ namespace Microsoft.Data.SqlClient
                 _connection,
                 transaction,
                 name);
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlTransaction.RollbackAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectId);
+            SqlClientEventSource.Log.TryCorrelationTraceEvent(
+                "SqlTransaction.RollbackAsync | API | Correlation | Object Id {0}, Activity Id {1}, Client Connection Id {2}",
+                ObjectId,
+                ActivityCorrelator.Current,
+                _connection.ClientConnectionId);
             try
             {
                 await ExecuteFromApiAsync(() => rollback(transaction, name)).ConfigureAwait(false);
@@ -393,6 +421,10 @@ namespace Microsoft.Data.SqlClient
                     ex,
                     name);
                 throw;
+            }
+            finally
+            {
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
             }
 
             s_diagnosticListener.WriteTransactionRollbackAfter(
@@ -410,6 +442,9 @@ namespace Microsoft.Data.SqlClient
         {
             cancellationToken.ThrowIfCancellationRequested();
             ZombieCheck();
+            long scopeId = SqlClientEventSource.Log.TryScopeEnterEvent(
+                "SqlTransaction.SaveAsync | API | Object Id {0}, Scope {{0}}",
+                ObjectId);
             SqlStatistics statistics = SqlStatistics.StartTimer(Statistics);
             try
             {
@@ -418,6 +453,7 @@ namespace Microsoft.Data.SqlClient
             finally
             {
                 SqlStatistics.StopTimer(statistics);
+                SqlClientEventSource.Log.TryScopeLeaveEvent(scopeId);
             }
         }
 

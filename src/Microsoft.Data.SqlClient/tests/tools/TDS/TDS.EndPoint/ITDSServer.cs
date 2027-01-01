@@ -75,7 +75,7 @@ namespace Microsoft.SqlServer.TDS.EndPoint
         TDSMessageCollection OnRPCRequest(ITDSServerSession session, TDSMessage message);
 
         /// <summary>
-        /// It is called when attention arrives
+        /// It is called when transaction manager request arrives
         /// </summary>
         /// <param name="message">TDS message received</param>
         /// <returns>TDS message to respond with</returns>
@@ -84,6 +84,8 @@ namespace Microsoft.SqlServer.TDS.EndPoint
         /// <summary>
         /// It is called when attention arrives
         /// </summary>
+        /// <param name="message">TDS message received</param>
+        /// <returns>TDS message to respond with</returns>
         TDSMessageCollection OnAttention(ITDSServerSession session, TDSMessage message);
     }
 }

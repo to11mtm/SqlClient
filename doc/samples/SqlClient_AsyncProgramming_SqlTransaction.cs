@@ -1,3 +1,4 @@
+#if NET
 namespace SqlClient_AsyncProgramming_SqlTransaction;
 
 using System;
@@ -22,12 +23,11 @@ class Program
          await connection.OpenAsync();
 
          SqlCommand command = connection.CreateCommand();
-         SqlTransaction transaction = null;
 
-         // Start a local transaction.
-         transaction = await Task.Run<SqlTransaction>(
-             () => connection.BeginTransaction("SampleTransaction")
-             );
+         // Start a local transaction. The asynchronous transaction methods are available
+         // on .NET, not on .NET Framework.
+         SqlTransaction transaction =
+             (SqlTransaction)await connection.BeginTransactionAsync();
 
          // Must assign both transaction object and connection
          // to Command object for a pending local transaction
@@ -44,7 +44,7 @@ class Program
             await command.ExecuteNonQueryAsync();
 
             // Attempt to commit the transaction.
-            await Task.Run(() => transaction.Commit());
+            await transaction.CommitAsync();
             Console.WriteLine("Both records are written to database.");
          }
          catch (Exception ex)
@@ -55,7 +55,7 @@ class Program
             // Attempt to roll back the transaction.
             try
             {
-               transaction.Rollback();
+               await transaction.RollbackAsync();
             }
             catch (Exception ex2)
             {
@@ -70,3 +70,4 @@ class Program
    }
 }
 // </Snippet1>
+#endif

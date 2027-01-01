@@ -293,9 +293,11 @@ namespace Microsoft.Data.SqlClient
         }
 
         #if NET
-        // A request that was sent is never cancelled, because nobody could tell then what became of the transaction.
+        #nullable enable
+        // A request that was sent is never cancelled, because nobody could tell then what became of
+        // the transaction.
 
-        /// <inheritdoc/>
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/CommitAsync/*' />
         public override async Task CommitAsync(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -303,19 +305,28 @@ namespace Microsoft.Data.SqlClient
 
             // DiagnosticTransactionScope is a ref struct and can not be used across an await
             SqlInternalTransaction transaction = InternalTransaction;
-            Guid operationId = s_diagnosticListener.WriteTransactionCommitBefore(_isolationLevel, _connection, transaction);
+            Guid operationId = s_diagnosticListener.WriteTransactionCommitBefore(
+                _isolationLevel,
+                _connection,
+                transaction);
             try
             {
                 await ExecuteFromApiAsync(transaction.CommitAsync).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                s_diagnosticListener.WriteTransactionCommitError(operationId, _isolationLevel, _connection, transaction, ex);
+                s_diagnosticListener.WriteTransactionCommitError(
+                    operationId,
+                    _isolationLevel,
+                    _connection,
+                    transaction,
+                    ex);
 
-                // GitHub Issue #130 - When a timeout exception has occurred on transaction completion request,
-                // this connection may not be in reusable state.
-                // We will abort this connection and make sure it does not go back to the pool.
-                if (ex is SqlException { InnerException: Win32Exception { NativeErrorCode: TdsEnums.SNI_WAIT_TIMEOUT } })
+                // GitHub Issue #130 - When a timeout exception has occurred on transaction
+                // completion request, this connection may not be in reusable state. We will abort
+                // this connection and make sure it does not go back to the pool.
+                if (ex.InnerException is Win32Exception innerException &&
+                    innerException.NativeErrorCode == TdsEnums.SNI_WAIT_TIMEOUT)
                 {
                     _connection.Abort(ex);
                 }
@@ -323,50 +334,79 @@ namespace Microsoft.Data.SqlClient
                 throw;
             }
 
-            s_diagnosticListener.WriteTransactionCommitAfter(operationId, _isolationLevel, _connection, transaction);
+            s_diagnosticListener.WriteTransactionCommitAfter(
+                operationId,
+                _isolationLevel,
+                _connection,
+                transaction);
         }
 
-        /// <inheritdoc/>
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/RollbackAsync/*' />
         public override Task RollbackAsync(CancellationToken cancellationToken = default)
         {
             if (!IsPartialZombie)
             {
-                return RollbackAsync(null, static (transaction, _) => transaction.RollbackAsync(), cancellationToken);
+                return RollbackAsync(
+                    name: null,
+                    static (transaction, _) => transaction.RollbackAsync(),
+                    cancellationToken);
             }
 
             InternalTransaction = null; // Complete the deferred zombification.
             return Task.CompletedTask;
         }
 
-        /// <inheritdoc/>
-        public override Task RollbackAsync(string savepointName, CancellationToken cancellationToken = default) =>
-            RollbackAsync(savepointName, static (transaction, name) => transaction.RollbackAsync(name), cancellationToken);
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/RollbackAsyncSavepointName/*' />
+        public override Task RollbackAsync(
+            string savepointName,
+            CancellationToken cancellationToken = default) =>
+            RollbackAsync(
+                savepointName,
+                static (transaction, name) => transaction.RollbackAsync(name),
+                cancellationToken);
 
         private async Task RollbackAsync(
-            string name,
-            Func<SqlInternalTransaction, string, Task> rollback,
+            string? name,
+            Func<SqlInternalTransaction, string?, Task> rollback,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ZombieCheck();
 
             SqlInternalTransaction transaction = InternalTransaction;
-            Guid operationId = s_diagnosticListener.WriteTransactionRollbackBefore(_isolationLevel, _connection, transaction, name);
+            Guid operationId = s_diagnosticListener.WriteTransactionRollbackBefore(
+                _isolationLevel,
+                _connection,
+                transaction,
+                name);
             try
             {
                 await ExecuteFromApiAsync(() => rollback(transaction, name)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                s_diagnosticListener.WriteTransactionRollbackError(operationId, _isolationLevel, _connection, transaction, ex, name);
+                s_diagnosticListener.WriteTransactionRollbackError(
+                    operationId,
+                    _isolationLevel,
+                    _connection,
+                    transaction,
+                    ex,
+                    name);
                 throw;
             }
 
-            s_diagnosticListener.WriteTransactionRollbackAfter(operationId, _isolationLevel, _connection, transaction, name);
+            s_diagnosticListener.WriteTransactionRollbackAfter(
+                operationId,
+                _isolationLevel,
+                _connection,
+                transaction,
+                name);
         }
 
-        /// <inheritdoc/>
-        public override async Task SaveAsync(string savepointName, CancellationToken cancellationToken = default)
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/SaveAsync/*' />
+        public override async Task SaveAsync(
+            string savepointName,
+            CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ZombieCheck();
@@ -381,7 +421,7 @@ namespace Microsoft.Data.SqlClient
             }
         }
 
-        /// <inheritdoc/>
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlTransaction.xml' path='docs/members[@name="SqlTransaction"]/DisposeAsync/*' />
         public override async ValueTask DisposeAsync()
         {
             if (!IsZombied && !IsPartialZombie)
@@ -406,6 +446,7 @@ namespace Microsoft.Data.SqlClient
                 _isFromApi = false;
             }
         }
+        #nullable disable
         #endif
 
         internal void Zombie()

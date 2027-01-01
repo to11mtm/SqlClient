@@ -10108,7 +10108,8 @@ namespace Microsoft.Data.SqlClient.Parser
         }
 
         /// <summary>
-        /// Writes a transaction manager request to the output buffer. The caller holds the parser lock and flushes.
+        /// Writes a transaction manager request to the output buffer. The caller holds the parser lock
+        /// and flushes.
         /// </summary>
         private void WriteTransactionManagerRequest(
             byte[] buffer,
@@ -10219,13 +10220,13 @@ namespace Microsoft.Data.SqlClient.Parser
         }
 
         /// <summary>
-        /// Sends a begin, commit, rollback or save request and completes when the server has answered. Unlike
-        /// <see cref="TdsExecuteTransactionManagerRequest"/>, no thread waits for the answer.
+        /// Sends a begin, commit, rollback or save request and completes when the server has answered.
+        /// Unlike <see cref="TdsExecuteTransactionManagerRequest"/>, no thread waits for the answer.
         /// </summary>
         /// <remarks>
-        /// Follows asynchronous commands: the parser lock is held only while writing, the first packet of the answer is
-        /// read asynchronously, and then the answer is parsed. It fits in one packet, unless the server adds many
-        /// messages. The connection counts as busy until then.
+        /// Follows asynchronous commands: the parser lock is held only while writing, the first packet of
+        /// the answer is read asynchronously, and then the answer is parsed. It fits in one packet, unless
+        /// the server adds many messages. The connection counts as busy until then.
         /// </remarks>
         internal async Task TdsExecuteTransactionManagerRequestAsync(
             TdsEnums.TransactionManagerRequestType request,
@@ -10242,7 +10243,8 @@ namespace Microsoft.Data.SqlClient.Parser
             try
             {
                 // Continuations must not run on the thread that reads packets
-                TaskCompletionSource<object> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                TaskCompletionSource<object> completion =
+                    new(TaskCreationOptions.RunContinuationsAsynchronously);
 
                 connHandler._parserLock.Wait(canReleaseFromAnyThread: true);
                 bool hadAsyncWrites = _asyncWrite;
@@ -10255,11 +10257,19 @@ namespace Microsoft.Data.SqlClient.Parser
 
                     _asyncWrite = true;
 
-                    // This validation step MUST be done after locking the connection to guarantee we don't
-                    // accidentally execute after the transaction has completed on a different thread.
+                    // This validation step MUST be done after locking the connection to guarantee we
+                    // don't accidentally execute after the transaction has completed on a different
+                    // thread.
                     connHandler.CheckEnlistedTransactionBinding();
 
-                    WriteTransactionManagerRequest(null, request, transactionName, isoLevel, timeout, transaction, stateObj);
+                    WriteTransactionManagerRequest(
+                        buffer: null,
+                        request,
+                        transactionName,
+                        isoLevel,
+                        timeout,
+                        transaction,
+                        stateObj);
                     Task writeTask = stateObj.ExecuteFlush();
                     if (writeTask != null)
                     {
@@ -10296,7 +10306,8 @@ namespace Microsoft.Data.SqlClient.Parser
                 stateObj.CheckThrowSNIException();
                 Run(RunBehavior.UntilDone, null, null, null, stateObj);
 
-                // If the retained ID is no longer valid (because we are enlisting in a new transaction) then it should be cleared
+                // If the retained ID is no longer valid (because we are enlisting in a new transaction)
+                // then it should be cleared
                 if (request == TdsEnums.TransactionManagerRequestType.Begin &&
                     (transaction == null || transaction.TransactionId != _retainedTransactionId))
                 {

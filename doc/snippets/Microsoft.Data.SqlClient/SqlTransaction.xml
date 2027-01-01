@@ -209,5 +209,139 @@ The following example creates a <xref:Microsoft.Data.SqlClient.SqlConnection> an
         </list>
       </exception>
     </Save>
+    <CommitAsync>
+      <param name="cancellationToken">
+        The cancellation instruction. It has no effect once the request has been sent to the server.
+      </param>
+      <summary>
+        An asynchronous version of <see cref="M:Microsoft.Data.SqlClient.SqlTransaction.Commit" />, which commits the database transaction.
+      </summary>
+      <returns>
+        A task representing the asynchronous operation.
+      </returns>
+      <remarks>
+        <para>
+          The calling thread is not blocked while the server works. Once the request has been sent, it is not canceled, because the state of the transaction would be unknown.
+        </para>
+        <para>
+          This method is overridden on .NET only. On .NET Framework, use the synchronous method.
+        </para>
+      </remarks>
+      <exception cref="T:System.InvalidOperationException">
+        The transaction has already been committed or rolled back, the connection is broken, or another operation is running on the connection.
+      </exception>
+      <exception cref="T:System.OperationCanceledException">
+        The cancellation token was canceled before the request was sent. This exception is stored into the returned task.
+      </exception>
+      <exception cref="T:Microsoft.Data.SqlClient.SqlException">
+        SQL Server returned an error, or did not answer within the connection timeout.
+      </exception>
+    </CommitAsync>
+    <DisposeAsync>
+      <summary>
+        Asynchronously releases the resources of the transaction. A transaction that is still pending is rolled back.
+      </summary>
+      <returns>
+        A task representing the asynchronous dispose operation.
+      </returns>
+      <remarks>
+        <para>
+          The calling thread is not blocked while the server rolls the transaction back.
+        </para>
+        <para>
+          This method is overridden on .NET only. On .NET Framework, use the synchronous method.
+        </para>
+      </remarks>
+    </DisposeAsync>
+    <RollbackAsync>
+      <param name="cancellationToken">
+        The cancellation instruction. It has no effect once the request has been sent to the server.
+      </param>
+      <summary>
+        An asynchronous version of <see cref="M:Microsoft.Data.SqlClient.SqlTransaction.Rollback" />, which rolls back a transaction from a pending state.
+      </summary>
+      <returns>
+        A task representing the asynchronous operation.
+      </returns>
+      <remarks>
+        <para>
+          The calling thread is not blocked while the server works. Once the request has been sent, it is not canceled, because the state of the transaction would be unknown.
+        </para>
+        <para>
+          This method is overridden on .NET only. On .NET Framework, use the synchronous method.
+        </para>
+      </remarks>
+      <exception cref="T:System.InvalidOperationException">
+        The transaction has already been committed or rolled back, the connection is broken, or another operation is running on the connection.
+      </exception>
+      <exception cref="T:System.OperationCanceledException">
+        The cancellation token was canceled before the request was sent. This exception is stored into the returned task.
+      </exception>
+      <exception cref="T:Microsoft.Data.SqlClient.SqlException">
+        SQL Server returned an error, or did not answer within the connection timeout.
+      </exception>
+    </RollbackAsync>
+    <RollbackAsyncSavepointName>
+      <param name="savepointName">
+        The name of the savepoint to which to roll back, or the name of the transaction.
+      </param>
+      <param name="cancellationToken">
+        The cancellation instruction. It has no effect once the request has been sent to the server.
+      </param>
+      <summary>
+        An asynchronous version of <see cref="M:Microsoft.Data.SqlClient.SqlTransaction.Rollback(System.String)" />, which rolls back to a savepoint.
+      </summary>
+      <returns>
+        A task representing the asynchronous operation.
+      </returns>
+      <remarks>
+        <para>
+          The calling thread is not blocked while the server works. Once the request has been sent, it is not canceled, because the state of the transaction would be unknown.
+        </para>
+        <para>
+          This method is overridden on .NET only. On .NET Framework, use the synchronous method.
+        </para>
+      </remarks>
+      <exception cref="T:System.InvalidOperationException">
+        The transaction has already been committed or rolled back, the connection is broken, or another operation is running on the connection.
+      </exception>
+      <exception cref="T:System.OperationCanceledException">
+        The cancellation token was canceled before the request was sent. This exception is stored into the returned task.
+      </exception>
+      <exception cref="T:Microsoft.Data.SqlClient.SqlException">
+        SQL Server returned an error, or did not answer within the connection timeout.
+      </exception>
+    </RollbackAsyncSavepointName>
+    <SaveAsync>
+      <param name="savepointName">
+        The name of the savepoint.
+      </param>
+      <param name="cancellationToken">
+        The cancellation instruction. It has no effect once the request has been sent to the server.
+      </param>
+      <summary>
+        An asynchronous version of <see cref="M:Microsoft.Data.SqlClient.SqlTransaction.Save(System.String)" />, which creates a savepoint in the transaction.
+      </summary>
+      <returns>
+        A task representing the asynchronous operation.
+      </returns>
+      <remarks>
+        <para>
+          The calling thread is not blocked while the server works. Once the request has been sent, it is not canceled, because the state of the transaction would be unknown.
+        </para>
+        <para>
+          This method is overridden on .NET only. On .NET Framework, use the synchronous method.
+        </para>
+      </remarks>
+      <exception cref="T:System.InvalidOperationException">
+        The transaction has already been committed or rolled back, the connection is broken, or another operation is running on the connection.
+      </exception>
+      <exception cref="T:System.OperationCanceledException">
+        The cancellation token was canceled before the request was sent. This exception is stored into the returned task.
+      </exception>
+      <exception cref="T:Microsoft.Data.SqlClient.SqlException">
+        SQL Server returned an error, or did not answer within the connection timeout.
+      </exception>
+    </SaveAsync>
   </members>
 </docs>

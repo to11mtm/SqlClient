@@ -406,6 +406,37 @@ The following example creates a <xref:Microsoft.Data.SqlClient.SqlCommand> and a
         To be added.
       </remarks>
     </BeginDbTransaction>
+    <BeginDbTransactionAsync>
+      <param name="isolationLevel">
+        The isolation level under which the transaction should run.
+      </param>
+      <param name="cancellationToken">
+        The cancellation instruction. It has no effect once the request has been sent to the server.
+      </param>
+      <summary>
+        Asynchronously begins a database transaction with the specified isolation level.
+      </summary>
+      <returns>
+        A task whose result is the new <see cref="T:Microsoft.Data.SqlClient.SqlTransaction" />.
+      </returns>
+      <remarks>
+        <para>
+          Called by <see cref="M:System.Data.Common.DbConnection.BeginTransactionAsync(System.Data.IsolationLevel,System.Threading.CancellationToken)" />. The calling thread is not blocked while the server works.
+        </para>
+        <para>
+          This method is overridden on .NET only.
+        </para>
+      </remarks>
+      <exception cref="T:System.InvalidOperationException">
+        The connection is not open, a transaction is already pending, or another operation is running on the connection.
+      </exception>
+      <exception cref="T:System.OperationCanceledException">
+        The cancellation token was canceled before the request was sent. This exception is stored into the returned task.
+      </exception>
+      <exception cref="T:Microsoft.Data.SqlClient.SqlException">
+        SQL Server returned an error, or did not answer within the connection timeout.
+      </exception>
+    </BeginDbTransactionAsync>
     <BeginTransaction2>
       <summary>
         Starts a database transaction.

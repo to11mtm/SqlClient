@@ -1379,12 +1379,12 @@ namespace Microsoft.Data.SqlClient
         }
 
         #if NET
-        /// <inheritdoc/>
+        /// <include file='../../../../../../doc/snippets/Microsoft.Data.SqlClient/SqlConnection.xml' path='docs/members[@name="SqlConnection"]/BeginDbTransactionAsync/*' />
         protected override async ValueTask<DbTransaction> BeginDbTransactionAsync(
             IsolationLevel isolationLevel,
             CancellationToken cancellationToken)
         {
-            // A request that was sent is not cancelled: the server could have started the transaction
+            // A request that was sent is not cancelled: the server could have begun the transaction
             cancellationToken.ThrowIfCancellationRequested();
 
             Task reconnectTask = _currentReconnectionTask;
@@ -1402,7 +1402,9 @@ namespace Microsoft.Data.SqlClient
                 do
                 {
                     // do not reconnect twice
-                    transaction = await GetOpenTdsConnection().BeginSqlTransactionAsync(isolationLevel, isFirstAttempt).ConfigureAwait(false);
+                    transaction = await GetOpenTdsConnection()
+                        .BeginSqlTransactionAsync(isolationLevel, isFirstAttempt)
+                        .ConfigureAwait(false);
                     isFirstAttempt = false;
                 } while (transaction.InternalTransaction.ConnectionHasBeenRestored);
 

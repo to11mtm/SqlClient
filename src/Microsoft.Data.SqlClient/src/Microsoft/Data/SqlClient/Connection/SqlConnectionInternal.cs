@@ -974,7 +974,9 @@ namespace Microsoft.Data.SqlClient.Connection
         }
 
         /// <summary>Asynchronous version of <see cref="BeginSqlTransaction"/>.</summary>
-        internal async Task<SqlTransaction> BeginSqlTransactionAsync(IsolationLevel iso, bool shouldReconnect)
+        internal async Task<SqlTransaction> BeginSqlTransactionAsync(
+            IsolationLevel iso,
+            bool shouldReconnect)
         {
             ValidateConnectionForExecute(null);
 
@@ -991,7 +993,11 @@ namespace Microsoft.Data.SqlClient.Connection
 
             SqlTransaction transaction = new(this, Connection, iso, AvailableInternalTransaction);
             transaction.InternalTransaction.RestoreBrokenConnection = shouldReconnect;
-            await ExecuteTransactionAsync(TransactionRequest.Begin, null, iso, transaction.InternalTransaction).ConfigureAwait(false);
+            await ExecuteTransactionAsync(
+                TransactionRequest.Begin,
+                null,
+                iso,
+                transaction.InternalTransaction).ConfigureAwait(false);
             transaction.InternalTransaction.RestoreBrokenConnection = false;
             return transaction;
         }
@@ -1160,7 +1166,9 @@ namespace Microsoft.Data.SqlClient.Connection
         /// <summary>
         /// Checks whether the connection can run the request.
         /// </summary>
-        /// <returns><see langword="false"/> when there is nothing to do, because the rollback has happened already.</returns>
+        /// <returns>
+        /// <see langword="false"/> when there is nothing to do, because the rollback has happened already.
+        /// </returns>
         private bool CanExecuteTransaction(TransactionRequest transactionRequest)
         {
             if (IsConnectionDoomed)
@@ -2943,7 +2951,8 @@ namespace Microsoft.Data.SqlClient.Connection
             Debug.Assert(CurrentTransaction != null, "delegated/enlisted transaction with null current transaction?");
         }
 
-        private static TdsEnums.TransactionManagerIsolationLevel GetTransactionManagerIsolationLevel(System.Data.IsolationLevel iso) =>
+        private static TdsEnums.TransactionManagerIsolationLevel GetTransactionManagerIsolationLevel(
+            System.Data.IsolationLevel iso) =>
             iso switch
             {
                 System.Data.IsolationLevel.Unspecified => TdsEnums.TransactionManagerIsolationLevel.Unspecified,
@@ -2979,7 +2988,7 @@ namespace Microsoft.Data.SqlClient.Connection
         }
 
         /// <summary>
-        /// Asynchronous version of <see cref="ExecuteTransaction"/> for transactions that were started with the API.
+        /// Asynchronous version of <see cref="ExecuteTransaction"/> for transactions of the API.
         /// Delegated transactions are completed by System.Transactions, which is synchronous.
         /// </summary>
         internal async Task ExecuteTransactionAsync(
@@ -2993,7 +3002,8 @@ namespace Microsoft.Data.SqlClient.Connection
                 return;
             }
 
-            TdsEnums.TransactionManagerIsolationLevel isoLevel = GetTransactionManagerIsolationLevel(iso);
+            TdsEnums.TransactionManagerIsolationLevel isoLevel =
+                GetTransactionManagerIsolationLevel(iso);
             TdsEnums.TransactionManagerRequestType requestType = transactionRequest switch
             {
                 TransactionRequest.Begin => TdsEnums.TransactionManagerRequestType.Begin,
@@ -3035,7 +3045,8 @@ namespace Microsoft.Data.SqlClient.Connection
             bool isDelegateControlRequest)
         {
             TdsEnums.TransactionManagerRequestType requestType = TdsEnums.TransactionManagerRequestType.Begin;
-            TdsEnums.TransactionManagerIsolationLevel isoLevel = GetTransactionManagerIsolationLevel(iso);
+            TdsEnums.TransactionManagerIsolationLevel isoLevel =
+                GetTransactionManagerIsolationLevel(iso);
 
             TdsParserStateObject stateObj = _parser._physicalStateObj;
             TdsParser parser = _parser;

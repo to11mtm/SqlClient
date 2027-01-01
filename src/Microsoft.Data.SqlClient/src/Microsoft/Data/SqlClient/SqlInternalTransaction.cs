@@ -185,10 +185,12 @@ namespace Microsoft.Data.SqlClient
         internal Task CommitAsync() => ExecuteAsync(TransactionRequest.Commit, null);
 
         /// <summary>Asynchronous version of <see cref="Save"/>.</summary>
-        internal Task SaveAsync(string savePointName) => ExecuteAsync(TransactionRequest.Save, CheckName(savePointName));
+        internal Task SaveAsync(string savePointName) =>
+            ExecuteAsync(TransactionRequest.Save, CheckName(savePointName));
 
         /// <summary>Asynchronous version of <see cref="Rollback(string)"/>.</summary>
-        internal Task RollbackAsync(string transactionName) => ExecuteAsync(TransactionRequest.Rollback, CheckName(transactionName));
+        internal Task RollbackAsync(string transactionName) =>
+            ExecuteAsync(TransactionRequest.Rollback, CheckName(transactionName));
 
         private static string CheckName(string name) =>
             string.IsNullOrEmpty(name) ? throw SQL.NullEmptyTransactionName() : name;
@@ -204,7 +206,9 @@ namespace Microsoft.Data.SqlClient
 
             try
             {
-                await _innerConnection.ExecuteTransactionAsync(request, name, IsolationLevel.Unspecified, null).ConfigureAwait(false);
+                await _innerConnection
+                    .ExecuteTransactionAsync(request, name, IsolationLevel.Unspecified, null)
+                    .ConfigureAwait(false);
                 if (request == TransactionRequest.Commit)
                 {
                     ZombieParent();
@@ -235,14 +239,21 @@ namespace Microsoft.Data.SqlClient
             {
                 innerConnection.ValidateConnectionForExecute(null);
             }
-            catch (Exception e) when (_disposing && ADP.IsCatchableExceptionType(e) && IsBrokenOrClosed(innerConnection))
+            catch (Exception e) when (
+                _disposing && ADP.IsCatchableExceptionType(e) && IsBrokenOrClosed(innerConnection))
             {
                 return;
             }
 
             try
             {
-                await innerConnection.ExecuteTransactionAsync(TransactionRequest.IfRollback, null, IsolationLevel.Unspecified, null).ConfigureAwait(false);
+                await innerConnection
+                    .ExecuteTransactionAsync(
+                        TransactionRequest.IfRollback,
+                        null,
+                        IsolationLevel.Unspecified,
+                        null)
+                    .ConfigureAwait(false);
                 Zombie();
             }
             catch (Exception e) when (ADP.IsCatchableExceptionType(e))
@@ -284,9 +295,12 @@ namespace Microsoft.Data.SqlClient
 
         private async Task<int> GetServerTransactionLevelAsync()
         {
-            using SqlCommand command = new("set @out = @@trancount", (SqlConnection)_innerConnection.Owner);
-            command.Transaction = Parent;
-            SqlParameter parameter = new("@out", SqlDbType.Int) { Direction = ParameterDirection.Output };
+            using SqlCommand command = new(
+                "set @out = @@trancount",
+                (SqlConnection)_innerConnection.Owner,
+                Parent);
+            SqlParameter parameter = new("@out", SqlDbType.Int);
+            parameter.Direction = ParameterDirection.Output;
             command.Parameters.Add(parameter);
             await command.ExecuteNonQueryAsync().ConfigureAwait(false);
             return (int)parameter.Value;
